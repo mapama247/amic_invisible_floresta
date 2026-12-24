@@ -525,6 +525,94 @@ class TestWebsite:
             assert any("Error: revisa la configuració de sender@example.com" in h.proto.body for h in at.get("html"))
             assert not next(b for b in at.button if b.label == "Enviar correu de prova").disabled  # can retry
 
+    def history_site(self, history_key, gmail):
+        """Logged-in, non-demo site with the demo families, a fake Gmail and an in-memory data repo."""
+        from storage import MemoryStore
+        files = {f"participants/{g}.yaml": (ROOT / f"demo/{g}.yaml").read_text(encoding="utf-8")
+                 for g in ("adults", "kids")}
+        store = MemoryStore(files)
+        at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+        for k, v in {"DEMO_MODE": "false", "APP_PASSWORD": "x", "EMAIL_ADDRESS": "sender@example.com",
+                     "EMAIL_PASSWORD": "pwd", "HISTORY_KEY": history_key}.items():
+            if v is not None:
+                at.secrets[k] = v
+        at.session_state["authenticated"] = True
+        return at, store, patch("storage.LocalStore", lambda root: store), patch("utils.send_emails", side_effect=gmail)
+
+    @staticmethod
+    def history_files(store):
+        return {p: t for p, t in store.files.items() if p.startswith("historial/")}
+
+    def test_real_draw_is_recorded_with_encrypted_pairings(self):
+        import draw_history
+        key = draw_history.new_key()
+        at, store, local, gmail = self.history_site(key, lambda messages, **kw: [None] * len(messages))
+        with local, gmail as sent:
+            at.run()
+            next(b for b in at.button if "Simulacre" in b.label).click().run()
+            assert not self.history_files(store)  # practice draws are never recorded
+            at.checkbox(key="confirm_send").check().run()
+            next(b for b in at.button if b.label == "🎲 Sorteig").click().run()
+            assert not at.exception and any("Fet!" in s.value for s in at.success)
+        (path, text), = self.history_files(store).items()
+        assert path.startswith("historial/") and path.endswith("_adults.yaml")
+        entry = draw_history.read_entry(text)
+        assert entry["participants"] == sorted(["Montse", "Joan", "Laia", "Oriol", "Teresa"])
+        assert (entry["emails_sent"], entry["emails_failed"]) == (5, 0)
+        # The stored pairings are exactly the ones that were emailed.
+        emailed = {m["to"]: m["body"] for m in sent.call_args.kwargs["messages"]}
+        pairs = draw_history.read_pairings(text, key)
+        assert len(pairs) == 5 and sorted(g for g, _ in pairs) == sorted(r for _, r in pairs)
+        people = yaml.safe_load(store.files["participants/adults.yaml"])
+        for giver, receiver in pairs:
+            assert receiver.upper() in emailed[people[giver]["email"]].upper()
+
+    def test_retry_updates_the_same_history_file(self):
+        import draw_history
+        calls = []
+
+        def gmail(messages, **kw):
+            calls.append(len(messages))
+            return ["421 try later"] + [None] * (len(messages) - 1) if len(calls) == 1 else [None] * len(messages)
+        at, store, local, patched = self.history_site(draw_history.new_key(), gmail)
+        with local, patched:
+            at.run()
+            at.checkbox(key="confirm_send").check().run()
+            next(b for b in at.button if b.label == "🎲 Sorteig").click().run()
+            (path1, text1), = self.history_files(store).items()
+            assert draw_history.read_entry(text1)["emails_failed"] == 1
+            next(b for b in at.button if "Torna a enviar" in b.label).click().run()
+        assert calls == [5, 1]
+        (path2, text2), = self.history_files(store).items()
+        assert path2 == path1
+        assert (draw_history.read_entry(text2)["emails_sent"], draw_history.read_entry(text2)["emails_failed"]) == (5, 0)
+
+    def test_no_history_key_blocks_the_real_draw(self):
+        for bad_key in (None, "paste-the-generated-key-here"):
+            at, store, local, gmail = self.history_site(bad_key, lambda messages, **kw: [None] * len(messages))
+            with local, gmail as sent:
+                at.run()
+                assert any("HISTORY_KEY" in e.value for e in at.error)
+                at.checkbox(key="confirm_send").check().run()
+                assert next(b for b in at.button if b.label == "🎲 Sorteig").disabled
+                next(b for b in at.button if "Simulacre" in b.label).click().run()  # practice still works
+                assert at.get("graphviz_chart") and not sent.called
+
+    def test_kids_draw_is_recorded_in_plain_text_and_needs_no_key(self):
+        import draw_history
+        at, store, local, gmail = self.history_site(None, lambda messages, **kw: [None] * len(messages))
+        with local, gmail:
+            at.run()
+            at.radio[0].set_value("kids").run()
+            assert not any("HISTORY_KEY" in e.value for e in at.error)
+            at.checkbox(key="confirm_send").check().run()
+            next(b for b in at.button if b.label == "🎲 Sorteig").click().run()
+            assert not at.exception and any("Fet!" in s.value for s in at.success)
+        (path, text), = self.history_files(store).items()
+        assert path.endswith("_kids.yaml")
+        entry = draw_history.read_entry(text)
+        assert len(entry["pairings"]) == 5 and "pairings_encrypted" not in entry  # Pau is not playing
+
     def test_login_required(self):
         at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
         at.secrets["APP_PASSWORD"] = "secret phrase"

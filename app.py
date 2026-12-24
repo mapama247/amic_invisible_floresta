@@ -20,6 +20,7 @@ import streamlit as st
 import yaml
 from dotenv import load_dotenv
 
+import draw_history
 import roster
 import utils
 from history import History
@@ -72,6 +73,7 @@ GROUPS = {  # the first one is selected when the page opens
         "demo_participants": "demo/adults.yaml",
         "kids": False,
         "subject": "🌲 Amic Invisible 🌲",
+        "encrypt_pairings": True,  # in the draw history: opening the data repo must not spoil it
     },
     "kids": {
         "label": "🪵 Caga Tió (nens)",
@@ -80,6 +82,7 @@ GROUPS = {  # the first one is selected when the page opens
         "demo_participants": "demo/kids.yaml",
         "kids": True,
         "subject": "🪵 Caga Tió 🪵",
+        "encrypt_pairings": False,  # plain text in the history: no secret worth keeping
     },
 }
 
@@ -286,6 +289,27 @@ def record_sent(store, key, count):
     store.write(SENT_LOG, yaml.safe_dump(log, sort_keys=False), f"Record {key} draw sent (website)")
 
 
+def history_key():
+    """Key that encrypts the pairings in the draw history. Demo: a throwaway one."""
+    if DEMO:
+        return st.session_state.setdefault("demo_history_key", draw_history.new_key())
+    key = setting("HISTORY_KEY")
+    return key if draw_history.valid_key(key) else None
+
+
+def save_draw_record(store, key, outbox):
+    """Write (or, after a retry, rewrite) this draw's file in the history."""
+    record = st.session_state.setdefault(f"draw_record_{key}", {"sent_at": draw_history.now().isoformat()})
+    sent_at = datetime.fromisoformat(record["sent_at"])
+    try:
+        store.write(draw_history.entry_path(key, sent_at),
+                    draw_history.make_entry(key, sent_at, outbox,
+                                            history_key() if group["encrypt_pairings"] else None),
+                    f"Record {key} draw (website)")
+    except StorageError as e:
+        st.warning(f"Els correus han sortit, però no s'ha pogut guardar a l'historial: {e}")
+
+
 # ---------------------------------------------------------------- sending
 
 def email_settings():
@@ -439,6 +463,7 @@ st.header("3. Sorteig i enviament")
 ready = not row_errors and not tpl_error and not problems
 mail = email_settings()
 mail_ready = DEMO or (mail["sender_addr"] and mail["sender_pwd"])
+history_ready = not group["encrypt_pairings"] or history_key() is not None
 if not mail_ready:
     st.error("Falta configurar el correu que envia (EMAIL_ADDRESS i EMAIL_PASSWORD). Mira el README.")
 elif not DEMO:
@@ -462,6 +487,9 @@ elif not DEMO:
             elif test_result == "error":
                 st.html(f'<span style="color:#b3261e">Error: revisa la configuració de '
                         f'{html.escape(mail["sender_addr"])}</span>', width="content")
+
+if not history_ready:
+    st.error("Falta configurar la clau de l'historial (HISTORY_KEY), o no és vàlida. Mira el README.")
 
 outbox_key = f"outbox_{key}"
 dry_key = f"dryrun_{key}"
@@ -506,7 +534,8 @@ if outbox is None:
         dry_run = st.button("🧪 Simulacre", disabled=not ready, width="stretch")
     with real_col:
         real_run = st.button("🎲 Sorteig", type="primary",
-                             disabled=not (ready and mail_ready and confirmed and resend_ok), width="stretch")
+                             disabled=not (ready and mail_ready and history_ready and confirmed and resend_ok),
+                             width="stretch")
 
     if dry_run:
         st.session_state[dry_key] = {"for": (state, template), "outbox": draw_outbox(playing, template)}
@@ -514,8 +543,10 @@ if outbox is None:
         st.session_state.pop(dry_key, None)  # don't leave practice pairings on screen
         outbox = draw_outbox(playing, template)
         st.session_state[outbox_key] = outbox
+        st.session_state.pop(f"draw_record_{key}", None)  # a new draw, a new history file
         with st.spinner("Enviant correus..."):
             deliver(outbox)
+        save_draw_record(store, key, outbox)
         try:
             record_sent(store, key, sum(m["error"] is None for m in outbox))
         except StorageError as e:
@@ -556,4 +587,5 @@ else:
     if failed and st.button("🔁 Torna a enviar els que han fallat", type="primary"):
         with st.spinner("Enviant..."):
             deliver(outbox)
+        save_draw_record(store, key, outbox)  # same draw: update its counts
         st.rerun()
