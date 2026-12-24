@@ -267,6 +267,7 @@ def load_group(store, key):
         st.session_state[f"history_{key}"] = History(roster.snapshot(rows))
     st.session_state[f"saved_people_{key}"] = utils.participants_to_yaml(people) if people else ""
     st.session_state[f"template_{key}"] = template
+    st.session_state[f"message_{key}"] = template
     st.session_state[f"saved_template_{key}"] = template
 
 
@@ -412,7 +413,12 @@ st.header("2. El missatge")
 placeholders = "`{name}` (qui rep el correu), `{partner}` (a qui ha de regalar)" + (
     ", `{age}` (edat de qui rep el regal)" if group["kids"] else "")
 st.caption(f"Revisa el lloc, la data i el pressupost. Marques disponibles: {placeholders}.")
+# Streamlit forgets a box's text while the box is not on screen (e.g. while the other group is shown),
+# so keep our own copy and put it back.
+if f"template_{key}" not in st.session_state:
+    st.session_state[f"template_{key}"] = st.session_state[f"message_{key}"]
 template = st.text_area("Text del correu", key=f"template_{key}", height="content", label_visibility="collapsed")
+st.session_state[f"message_{key}"] = template
 tpl_error = template_error(template, group["kids"])
 if tpl_error:
     st.error(tpl_error)

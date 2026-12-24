@@ -360,6 +360,23 @@ class TestWebsite:
         assert any("5 persones" in s.value for s in at.success)
         assert not at.date_input  # adults have no birthdate
 
+    def test_message_survives_switching_groups(self):
+        at = demo_app()  # kids
+        original_kids = at.text_area[0].value
+        assert "{partner}" in original_kids
+        at.text_area[0].set_value("Hola {name}! Regala a {partner}. Editat").run()
+        at.radio[0].set_value("adults").run()
+        original_adults = at.text_area[0].value
+        assert "{partner}" in original_adults and original_adults != original_kids
+        at.radio[0].set_value("kids").run()
+        assert at.text_area[0].value == "Hola {name}! Regala a {partner}. Editat"  # the edit is kept
+        assert not at.error
+        at.radio[0].set_value("adults").run()
+        assert at.text_area[0].value == original_adults
+        at.radio[0].set_value("kids").run()
+        default_button(at).click().run()
+        assert at.text_area[0].value == original_kids
+
     def test_message_box_has_no_trailing_empty_line(self):
         at = demo_app()
         assert not at.text_area[0].value.endswith("\n")
