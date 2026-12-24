@@ -489,6 +489,42 @@ class TestWebsite:
         finally:
             st.cache_resource.clear()
 
+    def real_site(self, gmail_answer):
+        """Logged-in, non-demo site with the demo families as its data and a fake Gmail."""
+        from storage import MemoryStore
+        files = {f"participants/{g}.yaml": (ROOT / f"demo/{g}.yaml").read_text(encoding="utf-8")
+                 for g in ("adults", "kids")}
+        at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+        for k, v in {"DEMO_MODE": "false", "APP_PASSWORD": "x", "EMAIL_ADDRESS": "sender@example.com",
+                     "EMAIL_PASSWORD": "pwd"}.items():
+            at.secrets[k] = v
+        at.session_state["authenticated"] = True
+        return at, patch("storage.LocalStore", lambda root: MemoryStore(files)), \
+            patch("utils.send_emails", return_value=[gmail_answer])
+
+    def test_mail_test_success_disables_button(self):
+        at, store, gmail = self.real_site(None)
+        with store, gmail as sent:
+            at.run()
+            assert not at.exception
+            assert [e.label for e in at.expander] == ["✉️ Comprova que el correu funciona"]
+            assert not any("S'enviarà" in m.value for m in at.markdown)
+            button = next(b for b in at.button if b.label == "Enviar correu de prova")
+            button.click().run()
+            assert sent.call_count == 1 and sent.call_args.kwargs["messages"][0]["to"] == "sender@example.com"
+            assert any("Funciona correctament." in h.proto.body for h in at.get("html"))
+            assert next(b for b in at.button if b.label == "Enviar correu de prova").disabled
+            at.run()
+            assert sent.call_count == 1  # no second test email
+
+    def test_mail_test_failure(self):
+        at, store, gmail = self.real_site("535 Username and Password not accepted")
+        with store, gmail:
+            at.run()
+            next(b for b in at.button if b.label == "Enviar correu de prova").click().run()
+            assert any("Error: revisa la configuració de sender@example.com" in h.proto.body for h in at.get("html"))
+            assert not next(b for b in at.button if b.label == "Enviar correu de prova").disabled  # can retry
+
     def test_login_required(self):
         at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
         at.secrets["APP_PASSWORD"] = "secret phrase"

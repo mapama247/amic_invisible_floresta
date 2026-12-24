@@ -6,6 +6,7 @@ Settings come from Streamlit secrets (.streamlit/secrets.toml or the Streamlit C
 falling back to environment variables / .env. See README.md.
 """
 import hmac
+import html
 import math
 import os
 import random
@@ -441,19 +442,26 @@ mail_ready = DEMO or (mail["sender_addr"] and mail["sender_pwd"])
 if not mail_ready:
     st.error("Falta configurar el correu que envia (EMAIL_ADDRESS i EMAIL_PASSWORD). Mira el README.")
 elif not DEMO:
-    with st.expander("✉️ Vols provar que el correu funciona?"):
-        st.write(f"S'enviarà un exemple a **{mail['sender_addr']}**, sense revelar res del sorteig.")
-        if st.button("Envia un correu de prova", disabled=bool(tpl_error)):
-            body = template.format(**{"name": "Prova", "partner": "(NOM SECRET)",
-                                      **({"age": "7 anys"} if group["kids"] else {})})
-            subject = "[PROVA] " + group["subject"]
-            with st.spinner("Enviant..."):
-                err = utils.send_emails(messages=[{"to": mail["sender_addr"], "subject": subject, "body": body}],
-                                        **mail)[0]
-            if err:
-                st.error(f"No s'ha pogut enviar: {err}. Potser cal una contrasenya d'aplicació nova (README).")
-            else:
-                st.success("Correu de prova enviat. Mira la safata d'entrada.")
+    with st.expander("✉️ Comprova que el correu funciona"):
+        # One test per visit is enough: after a success the button stays off (no pile of test emails).
+        test_result = st.session_state.get("mail_test")  # None, "ok" or "error"
+        with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+            if st.button("Enviar correu de prova", disabled=bool(tpl_error) or test_result == "ok"):
+                body = template.format(**{"name": "Prova", "partner": "(NOM SECRET)",
+                                          **({"age": "7 anys"} if group["kids"] else {})})
+                with st.spinner("Enviant..."):
+                    err = utils.send_emails(messages=[{"to": mail["sender_addr"], "subject": "[PROVA] " + group["subject"],
+                                                       "body": body}], **mail)[0]
+                if err:
+                    print(f"Test email failed: {err}", flush=True)  # details only in the server log
+                st.session_state["mail_test"] = "error" if err else "ok"
+                st.rerun()
+            # Plain HTML text, so the address is not turned into a blue link.
+            if test_result == "ok":
+                st.html('<span style="color:#2e7d32">Funciona correctament.</span>', width="content")
+            elif test_result == "error":
+                st.html(f'<span style="color:#b3261e">Error: revisa la configuració de '
+                        f'{html.escape(mail["sender_addr"])}</span>', width="content")
 
 outbox_key = f"outbox_{key}"
 dry_key = f"dryrun_{key}"
