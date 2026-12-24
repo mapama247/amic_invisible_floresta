@@ -154,7 +154,7 @@ def login_gate():
         # "current-password": a login, not a sign-up, so browsers offer to fill/save it, not invent a new one.
         password = st.text_input("Contrasenya", type="password", autocomplete="current-password")
         # Under the box rather than inside it: a placeholder cannot wrap and gets cut off on phones.
-        st.caption("Els 6 primers gossos de la Floresta, per ordre de defunció, tot junt i en minúscules")
+        st.caption("Els 6 primers gossos de La Floresta, per ordre de defunció, tot junt i en minúscules.")
         submitted = st.form_submit_button("Entra")
     if submitted:
         if hmac.compare_digest(password.encode(), expected.encode()):
