@@ -1,0 +1,12 @@
+Quim:
+    email: parent1@example.com
+    birthdate: 11-03-2017
+    exclude: Mar
+Mar:
+    email: parent1@example.com
+    birthdate: 04-10-2018
+    exclude: Quim
+Roc:
+    email: parent2@example.com
+    birthdate: 23-06-2020
+    exclude:

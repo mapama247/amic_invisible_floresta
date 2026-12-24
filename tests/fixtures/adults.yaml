@@ -1,0 +1,12 @@
+Xavi:
+    email: xavi@example.com
+    exclude:
+Albert:
+    email: albert@example.com
+    exclude: Núria
+Núria:
+    email: nuria@example.com
+    exclude: Albert
+Rita:
+    email: rita@example.com
+    exclude:

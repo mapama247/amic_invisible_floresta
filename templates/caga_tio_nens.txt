@@ -1,0 +1,11 @@
+Hola {name}! 👋
+
+Pel tió d'aquest any, hauràs de portar un regal per...
+
+🎉🎉🎉🎉🎉 {partner} ({age}) 🎉🎉🎉🎉🎉
+
+📍: La Floresta
+📅: Sant Esteve
+💸: 15€
+
+El caga tió 🪵

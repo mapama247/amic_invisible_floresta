@@ -1,0 +1,549 @@
+"""
+Website for the family Secret Santa (Amic Invisible / Caga Tió).
+
+Run locally:   streamlit run app.py
+Settings come from Streamlit secrets (.streamlit/secrets.toml or the Streamlit Cloud settings),
+falling back to environment variables / .env. See README.md.
+"""
+import hmac
+import os
+import random
+import string
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+import yaml
+from dotenv import load_dotenv
+
+import roster
+import utils
+from history import History
+from storage import GitHubStore, LocalStore, MemoryStore, StorageError
+
+ROOT = Path(__file__).parent
+SENT_LOG = "participants/sent_log.yaml"
+RESEND_WARNING_DAYS = 45
+HEADER_IMAGE = ROOT / "assets" / "header.webp"
+PAGE_STYLE = """<style>
+[data-testid="stHeader"] {display: none;}
+[data-testid="stMainBlockContainer"] {padding-top: 1rem; max-width: 60rem;}
+.st-key-page_header img {border-radius: 12px;}
+.st-key-page_header [data-testid="stElementToolbar"] {display: none !important;}
+/* No toolbar on tables (add row, columns, download, search, fullscreen), except the
+   "delete rows" button that appears only while rows are selected. */
+[data-testid="stElementContainer"]:has([data-testid="stDataFrame"])
+  [data-testid="stElementToolbarButton"]:not(:has([aria-label="Delete row(s)"])) {display: none !important;}
+/* Participants list (step 1). Wide screens: one line per person under the column titles, so the
+   fields' own labels are hidden. Phones: the columns stack, so no titles row and each person is a card. */
+@media (min-width: 640px) {
+  [class*="st-key-roster_row_"] [data-testid="stWidgetLabel"] {display: none;}
+  [class*="st-key-delete_"] button p {display: none;}
+}
+@media (max-width: 639.98px) {
+  .st-key-roster_head {display: none;}
+  [class*="st-key-roster_row_"] {border: 1px solid #e6d9c7; border-radius: 10px; padding: 0.5rem 0.75rem;}
+}
+/* Pick-lists: when the names don't fit on one line, wrap onto more lines instead of hiding them. */
+[data-testid="stMultiSelectTagsContainer"] {flex-wrap: wrap; overflow: visible; height: auto; max-height: none;}
+[data-testid="stMultiSelect"] div:has([data-testid="stMultiSelectTagsContainer"]) {height: auto !important; max-height: none !important;}
+.st-key-roster_head p {overflow-wrap: normal; word-break: normal; hyphens: none;}
+/* Undo/redo: no shortcut badge on the button (it is in the tooltip), smaller grey text. */
+.st-key-table_undo kbd {display: none;}
+.st-key-table_undo {margin-top: -0.5rem;}
+.st-key-table_undo button {color: #8a7b6c; font-size: 0.85rem;}
+</style>"""
+REQUIRED_PLACEHOLDERS = ("name", "partner")
+
+GROUPS = {  # the first one is selected when the page opens
+    "adults": {
+        "label": "🌲 Amic Invisible (adults)",
+        "participants": "participants/adults.yaml",
+        "template": "templates/amic_invisible_adults.txt",
+        "demo_participants": "demo/adults.yaml",
+        "kids": False,
+        "subject": "🌲 Amic Invisible 🌲",
+    },
+    "kids": {
+        "label": "🪵 Caga Tió (nens)",
+        "participants": "participants/kids.yaml",
+        "template": "templates/caga_tio_nens.txt",
+        "demo_participants": "demo/kids.yaml",
+        "kids": True,
+        "subject": "🪵 Caga Tió 🪵",
+    },
+}
+
+COL_PLAYING, COL_NAME, COL_EMAIL, COL_BIRTH, COL_EXCLUDE = (
+    "Juga", "Nom", "Email", "Data de naixement", "No pot regalar a")
+
+
+# ---------------------------------------------------------------- settings & storage
+
+load_dotenv(ROOT / ".env")
+
+
+def setting(key, default=None):
+    try:
+        if key in st.secrets:
+            return str(st.secrets[key])
+    except Exception:  # no secrets file at all
+        pass
+    return os.getenv(key, default)
+
+
+DEMO = (setting("DEMO_MODE", "false") or "").lower() in ("1", "true", "yes")
+
+
+def get_store():
+    if DEMO:
+        if "demo_store" not in st.session_state:
+            files = {}
+            for g in GROUPS.values():
+                files[g["participants"]] = (ROOT / g["demo_participants"]).read_text(encoding="utf-8")
+                files[g["template"]] = (ROOT / g["template"]).read_text(encoding="utf-8")
+            st.session_state.demo_store = MemoryStore(files)
+        return st.session_state.demo_store
+    token, repo = setting("GITHUB_TOKEN"), setting("GITHUB_REPO")
+    if token and repo:
+        return GitHubStore(token, repo, setting("GITHUB_BRANCH", "main"))
+    return LocalStore(ROOT)
+
+
+# ---------------------------------------------------------------- login
+
+def page_header():
+    """The banner instead of a text title, with little empty space above it."""
+    st.html(PAGE_STYLE)
+    with st.container(key="page_header"):
+        st.image(str(HEADER_IMAGE), width="stretch", alt="Amic Invisible, La Floresta")
+
+
+@st.cache_resource
+def login_failures():
+    """Shared by every visitor of this server, so a refresh does not reset it."""
+    return []
+
+
+def login_gate():
+    if DEMO or st.session_state.get("authenticated"):
+        return
+    expected = setting("APP_PASSWORD")
+    page_header()
+    if not expected:
+        st.error("Falta configurar la contrasenya del web (APP_PASSWORD). Mira el README.")
+        st.stop()
+
+    failures = login_failures()
+    now = time.time()
+    failures[:] = [t for t in failures if now - t < 15 * 60]
+    if len(failures) >= 10:
+        st.error("Massa intents fallits. Torna-ho a provar d'aquí a 15 minuts.")
+        st.stop()
+
+    with st.form("login"):
+        password = st.text_input("Contrasenya de la família", type="password")
+        submitted = st.form_submit_button("Entra")
+    if submitted:
+        if hmac.compare_digest(password.encode(), expected.encode()):
+            st.session_state.authenticated = True
+            st.rerun()
+        failures.append(now)
+        time.sleep(1.5)
+        st.error("Contrasenya incorrecta.")
+    st.stop()
+
+
+# ---------------------------------------------------------------- participants list (step 1)
+
+FIELDS = ("playing", "name", "email", "birth", "exclude")
+
+
+def widget_key(key, field, row_id):
+    # The version changes when rows are restored (undo, reload...), so every field is recreated
+    # showing the restored value instead of keeping what the browser had.
+    return f"p_{key}_{st.session_state[f'rows_version_{key}']}_{row_id}_{field}"
+
+
+def sync_rows(key):
+    """Copy what the user typed into the fields back into the rows."""
+    for r in st.session_state[f"rows_{key}"]:
+        for field in FIELDS:
+            k = widget_key(key, field, r["id"])
+            if k in st.session_state:
+                value = st.session_state[k]
+                r[field] = list(value) if field == "exclude" else value
+
+
+def refresh_fields(key):
+    st.session_state[f"rows_version_{key}"] += 1
+
+
+def begin_change(key):
+    """Before a button changes the rows: remember the current state, so it can be undone."""
+    sync_rows(key)
+    st.session_state[f"history_{key}"].record(roster.snapshot(st.session_state[f"rows_{key}"]))
+
+
+def add_person(key):
+    begin_change(key)
+    rows = st.session_state[f"rows_{key}"]
+    rows.append(roster.new_row(roster.next_id(rows)))
+
+
+def delete_person(key, row_id):
+    begin_change(key)
+    st.session_state[f"rows_{key}"] = roster.delete_row(st.session_state[f"rows_{key}"], row_id)
+    refresh_fields(key)  # other people's pick-lists lose the deleted person
+
+
+def undo(key, redo=False):
+    begin_change(key)
+    history = st.session_state[f"history_{key}"]
+    snap = history.redo() if redo else history.undo()
+    if snap is not None:
+        st.session_state[f"rows_{key}"] = roster.rows_from_snapshot(snap)
+        refresh_fields(key)
+
+
+def describe_problem_ca(problem):
+    return {
+        "too_few": "Calen com a mínim 3 participants que juguin.",
+        "cannot_give": f"{problem['name']} té tothom a «{COL_EXCLUDE}», així que no pot regalar a ningú.",
+        "cannot_receive": f"Tothom té {problem['name']} a «{COL_EXCLUDE}», així que ningú li pot regalar.",
+        "impossible": "Amb aquestes exclusions no hi ha cap manera que tothom faci i rebi un sol regal. "
+                      "Treu alguna exclusió.",
+    }[problem["kind"]]
+
+
+def template_error(template, is_kids):
+    sample = {"name": "Nom", "partner": "NOM", **({"age": "7 anys"} if is_kids else {})}
+    try:
+        template.format(**sample)
+    except (KeyError, IndexError):
+        allowed = "{name}, {partner}" + (", {age}" if is_kids else "")
+        return f"El missatge té una marca entre claus que no existeix. Pots fer servir: {allowed}."
+    except ValueError:
+        return "El missatge té una clau «{» o «}» sense tancar."
+    used = {field for _, field, _, _ in string.Formatter().parse(template) if field is not None}
+    missing = [f"{{{f}}}" for f in REQUIRED_PLACEHOLDERS if f not in used]
+    if missing:
+        return (f"Al missatge hi falta {' i '.join(missing)}: sense això el correu no diria "
+                "qui el rep o a qui ha de regalar.")
+    return None
+
+
+# ---------------------------------------------------------------- state
+
+def load_group(store, key):
+    group = GROUPS[key]
+    text = store.read(group["participants"]) or ""
+    data = yaml.safe_load(text) if text.strip() else None
+    people = utils.participants_from_dict(data) if data else []
+    template = store.read(group["template"])
+    if template is None:  # not in the private data repo yet: start from the template in this repo
+        template = (ROOT / group["template"]).read_text(encoding="utf-8")
+    template = template.rstrip()  # no empty line at the end of the box
+    rows = roster.rows_from_people(people)
+    st.session_state[f"rows_{key}"] = rows
+    st.session_state[f"rows_version_{key}"] = st.session_state.get(f"rows_version_{key}", 0) + 1
+    if f"history_{key}" in st.session_state:
+        st.session_state[f"history_{key}"].record(roster.snapshot(rows))  # reloading can be undone too
+    else:
+        st.session_state[f"history_{key}"] = History(roster.snapshot(rows))
+    st.session_state[f"saved_people_{key}"] = utils.participants_to_yaml(people) if people else ""
+    st.session_state[f"template_{key}"] = template
+    st.session_state[f"saved_template_{key}"] = template
+
+
+def read_sent_log(store):
+    try:
+        text = store.read(SENT_LOG)
+        return yaml.safe_load(text) or {} if text else {}
+    except (StorageError, yaml.YAMLError):
+        return {}
+
+
+def record_sent(store, key, count):
+    log = read_sent_log(store)
+    log[key] = {"sent_at": datetime.now().isoformat(timespec="minutes"), "emails": count}
+    store.write(SENT_LOG, yaml.safe_dump(log, sort_keys=False), f"Record {key} draw sent (website)")
+
+
+# ---------------------------------------------------------------- sending
+
+def email_settings():
+    return {
+        "sender_addr": setting("EMAIL_ADDRESS"),
+        "sender_pwd": setting("EMAIL_PASSWORD"),
+        "smtp_host": setting("SMTP_HOST", "smtp.gmail.com"),
+        "smtp_port": int(setting("SMTP_PORT", "465")),
+    }
+
+
+def deliver(outbox):
+    """Send every message in the outbox that is not sent yet. Updates each item's 'error'."""
+    pending = [m for m in outbox if m["error"] is not None]
+    if not pending:
+        return
+    if DEMO:
+        errors = [None] * len(pending)
+    else:
+        errors = utils.send_emails(messages=pending, **email_settings())
+    for m, err in zip(pending, errors):
+        m["error"] = err
+
+
+# ---------------------------------------------------------------- page
+
+st.set_page_config(page_title="Amic Invisible", page_icon="🎁", layout="centered")
+login_gate()
+store = get_store()
+
+page_header()
+
+key = st.radio("Quin sorteig vols fer?", list(GROUPS), format_func=lambda k: GROUPS[k]["label"],
+               horizontal=True)
+group = GROUPS[key]
+
+if f"rows_{key}" not in st.session_state or st.session_state.pop(f"reload_{key}", False):
+    try:
+        load_group(store, key)
+    except (StorageError, ValueError, yaml.YAMLError) as e:
+        st.error(f"No s'han pogut llegir les dades: {e}")
+        st.stop()
+
+# ---- 1. participants
+st.header("1. Qui juga aquest any?")
+
+columns = [  # (field, title, relative width, explanation); only the last column needs explaining
+    ("playing", COL_PLAYING, 0.6, None),
+    ("name", COL_NAME, 1.15, None),
+    ("email", COL_EMAIL, 2.3, None),
+] + ([("birth", COL_BIRTH, 1.65, None)] if group["kids"] else []) + [
+    ("exclude", COL_EXCLUDE, 4.6, "A qui no li pot tocar (germans, parelles...)."),
+    ("delete", "", 0.35, None),
+]
+widths = [c[2] for c in columns]
+
+sync_rows(key)  # so every pick-list already shows names as just typed
+rows = st.session_state[f"rows_{key}"]
+names = {r["id"]: r["name"].strip() for r in rows}
+
+# Column titles with an (i) explanation. Hidden on phones, where each field has its own label.
+with st.container(key="roster_head"):
+    for cell, (_, title, _, explanation) in zip(st.columns(widths, vertical_alignment="bottom"), columns):
+        if title:
+            cell.markdown(f"**{title}**", help=explanation)
+
+for position, r in enumerate(rows):
+    rid = r["id"]
+    with st.container(key=f"roster_row_{rid}"):
+        cells = st.columns(widths, vertical_alignment="center")
+        for cell, (field, title, _, explanation) in zip(cells, columns):
+            wkey = widget_key(key, field, rid)
+            explanation = explanation if position == 0 else None  # once is enough on phones
+            if field == "playing":
+                cell.checkbox(title, value=r["playing"], key=wkey, help=explanation)
+            elif field in ("name", "email"):
+                cell.text_input(title, value=r[field], key=wkey, help=explanation, placeholder=title)
+            elif field == "birth":
+                cell.date_input(title, value=r["birth"], min_value=date(1990, 1, 1), max_value=date.today(),
+                                format="DD/MM/YYYY", key=wkey, help=explanation)
+            elif field == "exclude":
+                options = [o for o in names if o != rid and names[o]]
+                cell.multiselect(title, options, default=[e for e in r["exclude"] if e in options],
+                                 format_func=lambda o: names.get(o, "?"), key=wkey, help=explanation,
+                                 placeholder="Ningú")
+            else:
+                cell.button("Esborra", icon=":material/delete:", key=f"delete_{key}_{rid}", type="tertiary",
+                            help=f"Esborra {names[rid] or 'aquesta persona'}",
+                            on_click=delete_person, args=(key, rid))
+sync_rows(key)
+
+# Undo/redo: every change to the list is remembered for this visit.
+history = st.session_state[f"history_{key}"]
+state = roster.snapshot(rows)
+history.record(state)
+
+add_col, undo_col = st.columns(2, vertical_alignment="center")
+with add_col:
+    st.button("Afegeix una persona", icon=":material/person_add:", type="tertiary", key=f"add_{key}",
+              on_click=add_person, args=(key,))
+# Small, discreet buttons; the keyboard shortcuts are the main way to use them.
+with undo_col, st.container(key="table_undo", horizontal=True, horizontal_alignment="right", gap="small"):
+    st.button("Desfés", icon=":material/undo:", type="tertiary", size="small", shortcut="Ctrl+Z", key="undo",
+              disabled=not history.can_undo, help="Desfà l'últim canvi (Ctrl+Z)",
+              on_click=undo, args=(key,))
+    st.button("Refés", icon=":material/redo:", type="tertiary", size="small", shortcut="Ctrl+Shift+Z",
+              key="redo", disabled=not history.can_redo, help="Torna a fer el canvi desfet (Ctrl+Shift+Z)",
+              on_click=undo, args=(key,), kwargs={"redo": True})
+
+people, row_errors = roster.rows_to_people(rows, group["kids"])
+for err in row_errors:
+    st.error(err)
+
+# Live status of the table: is a draw possible with who is playing?
+playing = utils.active_participants(people) if not row_errors else []
+problems = utils.find_problems(playing) if not row_errors else []
+for problem in problems:
+    st.error(describe_problem_ca(problem))
+if not row_errors and not problems:
+    absent = [p.name for p in people if not p.active]
+    st.success(f"Tot correcte: hi juguen {len(playing)} persones i el sorteig és possible."
+               + (f" No hi juguen: {', '.join(absent)}." if absent else ""))
+
+# ---- 2. message
+st.header("2. El missatge")
+placeholders = "`{name}` (qui rep el correu), `{partner}` (a qui ha de regalar)" + (
+    ", `{age}` (edat de qui rep el regal)" if group["kids"] else "")
+st.caption(f"Revisa el lloc, la data i el pressupost. Marques disponibles: {placeholders}.")
+template = st.text_area("Text del correu", key=f"template_{key}", height="content", label_visibility="collapsed")
+tpl_error = template_error(template, group["kids"])
+if tpl_error:
+    st.error(tpl_error)
+
+# ---- save
+new_people_yaml = utils.participants_to_yaml(people) if people else ""
+dirty = not row_errors and (new_people_yaml != st.session_state[f"saved_people_{key}"]
+                            or template != st.session_state[f"saved_template_{key}"])
+save_col, reload_col = st.columns(2)
+with save_col:
+    if st.button("💾 Desa els canvis per l'any que ve", disabled=not dirty, width="stretch"):
+        try:
+            if new_people_yaml != st.session_state[f"saved_people_{key}"]:
+                store.write(group["participants"], new_people_yaml, f"Update {key} participants (website)")
+            if template != st.session_state[f"saved_template_{key}"]:
+                store.write(group["template"], template.rstrip() + "\n", f"Update {key} email template (website)")
+            st.session_state[f"saved_people_{key}"] = new_people_yaml
+            st.session_state[f"saved_template_{key}"] = template
+            st.toast("Canvis desats ✅")
+            st.rerun()
+        except StorageError as e:
+            st.error(f"No s'han pogut desar els canvis: {e}")
+with reload_col:
+    if st.button("⏮️ Torna a l'última versió desada", disabled=not dirty, width="stretch"):
+        st.session_state[f"reload_{key}"] = True
+        st.rerun()
+if dirty:
+    st.caption("Tens canvis sense desar. No cal desar-los per fer el sorteig: només serveixen "
+               "perquè l'any que ve ja hi siguin.")
+
+# ---- 3. draw & send
+st.header("3. Sorteig i enviament")
+ready = not row_errors and not tpl_error and not problems
+mail = email_settings()
+mail_ready = DEMO or (mail["sender_addr"] and mail["sender_pwd"])
+if not mail_ready:
+    st.error("Falta configurar el correu que envia (EMAIL_ADDRESS i EMAIL_PASSWORD). Mira el README.")
+elif not DEMO:
+    with st.expander("✉️ Vols provar que el correu funciona?"):
+        st.write(f"S'enviarà un exemple a **{mail['sender_addr']}**, sense revelar res del sorteig.")
+        if st.button("Envia un correu de prova", disabled=bool(tpl_error)):
+            body = template.format(**{"name": "Prova", "partner": "(NOM SECRET)",
+                                      **({"age": "7 anys"} if group["kids"] else {})})
+            subject = "[PROVA] " + group["subject"]
+            with st.spinner("Enviant..."):
+                err = utils.send_emails(messages=[{"to": mail["sender_addr"], "subject": subject, "body": body}],
+                                        **mail)[0]
+            if err:
+                st.error(f"No s'ha pogut enviar: {err}. Potser cal una contrasenya d'aplicació nova (README).")
+            else:
+                st.success("Correu de prova enviat. Mira la safata d'entrada.")
+
+outbox_key = f"outbox_{key}"
+dry_key = f"dryrun_{key}"
+
+
+def draw_outbox(participants, text):
+    random.seed()
+    try:
+        drawn = utils.pair_people(participants)
+    except RuntimeError:
+        st.error("No s'ha trobat cap sorteig vàlid. Torna-ho a provar o treu alguna exclusió.")
+        st.stop()
+    return [{"name": p.name, "partner": p.partner.name, "to": p.email, "subject": group["subject"],
+             "body": utils.compose_message(p, text), "error": "pendent"} for p in drawn]
+
+outbox = st.session_state.get(outbox_key)
+
+if outbox is None:
+    last = read_sent_log(store).get(key)
+    recent = False
+    if last and last.get("sent_at"):
+        try:
+            sent_at = datetime.fromisoformat(str(last["sent_at"]))
+            recent = datetime.now() - sent_at < timedelta(days=RESEND_WARNING_DAYS)
+        except ValueError:
+            pass
+    resend_ok = True
+    if recent:
+        st.warning(f"Aquest sorteig ja es va enviar el {sent_at:%d-%m-%Y} a les {sent_at:%H:%M}. "
+                   "Si el tornes a fer, sortiran parelles **noves** i la gent rebrà dos correus diferents.")
+        resend_ok = st.checkbox("Ho sé, vull fer un sorteig nou igualment")
+
+    st.write("**🧪 Simulacre**: fa un sorteig de prova i et mostra quins correus s'enviarien, "
+             "sense enviar res.")
+    st.write("**🎲 Sorteig**: fa el sorteig i envia els correus sense mostrar els aparellaments.")
+    if not ready:
+        st.warning("Abans d'enviar, corregeix els errors dels passos 1 i 2.")
+    confirmed = st.checkbox(f"Entenc que el sorteig enviarà {len(playing)} correus",
+                            disabled=not ready, key="confirm_send")
+    dry_col, real_col = st.columns(2)
+    with dry_col:
+        dry_run = st.button("🧪 Simulacre", disabled=not ready, width="stretch")
+    with real_col:
+        real_run = st.button("🎲 Sorteig", type="primary",
+                             disabled=not (ready and mail_ready and confirmed and resend_ok), width="stretch")
+
+    if dry_run:
+        st.session_state[dry_key] = {"for": (state, template), "outbox": draw_outbox(playing, template)}
+    if real_run:
+        st.session_state.pop(dry_key, None)  # don't leave practice pairings on screen
+        outbox = draw_outbox(playing, template)
+        st.session_state[outbox_key] = outbox
+        with st.spinner("Enviant correus..."):
+            deliver(outbox)
+        try:
+            record_sent(store, key, sum(m["error"] is None for m in outbox))
+        except StorageError as e:
+            st.warning(f"Els correus han sortit, però no s'ha pogut apuntar l'enviament: {e}")
+        st.rerun()
+
+    dry = st.session_state.get(dry_key)
+    if dry and dry["for"] != (state, template):
+        st.session_state.pop(dry_key)  # the table or the message changed since: it's out of date
+        dry = None
+    if dry:
+        # No fullscreen/toolbar for the diagram: hide it for this container only.
+        st.html("<style>[class*='st-key-dry_run_diagram'] [data-testid='stElementToolbar']"
+                "{display: none !important;}</style>")
+        with st.container(key=f"dry_run_diagram_{key}"):
+            st.graphviz_chart(utils.pairing_dot({m["name"]: m["partner"] for m in dry["outbox"]}),
+                              alt="Diagrama del sorteig de prova: qui regala a qui")
+        st.write("I aquests serien els correus:")
+        for m in dry["outbox"]:
+            with st.expander(f"✉️ Correu per a {m['name']} ({m['to']})"):
+                st.markdown(f"**Assumpte:** {m['subject']}")
+                st.text(m["body"])
+        if st.button("Amaga el simulacre"):
+            st.session_state.pop(dry_key)
+            st.rerun()
+else:
+    failed = [m for m in outbox if m["error"] is not None]
+    if not failed:
+        st.snow()
+        st.success(f"Fet! S'han enviat els {len(outbox)} correus. Bon Nadal! 🎄")
+    else:
+        st.error(f"S'han enviat {len(outbox) - len(failed)} de {len(outbox)} correus. "
+                 "Torna a provar els que han fallat (mantenen la mateixa parella). "
+                 "No tanquis ni recarreguis aquesta pàgina fins que tots hagin sortit.")
+    st.dataframe(pd.DataFrame([{"Per a": m["name"], "Correu": m["to"],
+                                "Estat": "✅ Enviat" if m["error"] is None else f"❌ {m['error']}"}
+                               for m in outbox]), hide_index=True, width="stretch")
+    if failed and st.button("🔁 Torna a enviar els que han fallat", type="primary"):
+        with st.spinner("Enviant..."):
+            deliver(outbox)
+        st.rerun()

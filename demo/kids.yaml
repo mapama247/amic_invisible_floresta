@@ -1,0 +1,25 @@
+Arlet:
+  email: familia.vila@example.com
+  birthdate: 14-03-2016
+  exclude: Biel
+Biel:
+  email: familia.vila@example.com
+  birthdate: 02-09-2018
+  exclude: Arlet
+Clara:
+  email: familia.soler@example.com
+  birthdate: 21-06-2019
+  exclude: Dani
+Dani:
+  email: familia.soler@example.com
+  birthdate: 30-11-2021
+  exclude: Clara
+Ona:
+  email: familia.riera@example.com
+  birthdate: 08-01-2024
+  exclude:
+Pau:
+  email: familia.riera@example.com
+  birthdate: 17-04-2015
+  exclude:
+  active: false

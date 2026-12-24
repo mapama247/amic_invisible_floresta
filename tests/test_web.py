@@ -1,0 +1,440 @@
+import base64
+import json
+import smtplib
+from datetime import date
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+import yaml
+
+import utils
+from Person import Kid, Person
+import roster
+from history import History
+from storage import GitHubStore, StorageError
+
+ROOT = Path(__file__).parent.parent
+
+
+def people(spec):
+    """spec: {name: [excluded names]}"""
+    return [Person(n, f"{n.lower()}@example.com", exclude=list(ex)) for n, ex in spec.items()]
+
+
+class TestActiveParticipants:
+    def test_drops_inactive_and_their_exclusions(self):
+        group = people({"A": ["B", "C"], "B": [], "C": [], "D": []})
+        group[1].active = False
+        active = utils.active_participants(group)
+        assert [p.name for p in active] == ["A", "C", "D"]
+        assert active[0].exclude == ["C"]
+        assert group[0].exclude == ["B", "C"]  # originals untouched
+
+
+class TestFindProblems:
+    def test_forced_chain_is_possible(self):
+        everyone = ["Mar", "Quim", "Roc", "Bru", "Txell", "Abril", "Gina"]
+        wanted = {"Mar": "Quim", "Quim": "Bru", "Roc": "Mar", "Bru": "Roc",
+                  "Txell": "Abril", "Abril": "Gina", "Gina": "Txell"}
+        group = people({g: [n for n in everyone if n not in (g, r)] for g, r in wanted.items()})
+        assert utils.find_problems(group) == []
+
+    def test_nobody_can_give_to_someone(self):
+        group = people({"A": ["C"], "B": ["C"], "C": [], "D": ["C"]})
+        assert {"kind": "cannot_receive", "name": "C"} in utils.find_problems(group)
+
+    def test_someone_excludes_everyone(self):
+        group = people({"A": ["B", "C"], "B": [], "C": []})
+        assert {"kind": "cannot_give", "name": "A"} in utils.find_problems(group)
+
+    def test_impossible_without_obvious_culprit(self):
+        # A and B can only give to C.
+        group = people({"A": ["B", "D"], "B": ["A", "D"], "C": [], "D": ["C"]})
+        assert utils.find_problems(group) == [{"kind": "impossible", "name": None}]
+
+    def test_too_few(self):
+        assert utils.find_problems(people({"A": [], "B": []}))[0]["kind"] == "too_few"
+
+    def test_every_message_has_text(self):
+        for kind in ("too_few", "cannot_give", "cannot_receive", "impossible"):
+            assert utils.describe_problem({"kind": kind, "name": "X"})
+
+
+class TestYamlRoundTrip:
+    def test_kids_with_inactive(self):
+        original = [Kid("Quim", "p@example.com", "11-03-2017", exclude=["Mar"]),
+                    Kid("Mar", "p@example.com", "04-10-2018", active=False),
+                    Kid("Roc", "n@example.com", "23-06-2020")]
+        text = utils.participants_to_yaml(original)
+        data = yaml.safe_load(text)
+        assert data["Quim"] == {"email": "p@example.com", "birthdate": "11-03-2017", "exclude": "Mar"}
+        assert data["Mar"]["active"] is False
+        assert "active" not in data["Roc"]
+        loaded = utils.participants_from_dict(data)
+        assert [(p.name, p.active, p.exclude) for p in loaded] == [
+            ("Quim", True, ["Mar"]), ("Mar", False, []), ("Roc", True, [])]
+
+    def test_existing_files_still_load(self):
+        loaded = utils.process_yaml_data(str(ROOT / "tests/fixtures/kids.yaml"))
+        assert all(p.active for p in loaded)
+
+    def test_missing_email(self):
+        with pytest.raises(ValueError, match="no email"):
+            utils.participants_from_dict({"A": {"exclude": None}})
+
+
+class TestSendEmails:
+    MESSAGES = [{"to": "a@example.com", "subject": "s", "body": "b"},
+                {"to": "b@example.com", "subject": "s", "body": "b"}]
+
+    def test_one_failure_does_not_stop_the_rest(self):
+        smtp = MagicMock()
+        smtp.__enter__.return_value = smtp
+        smtp.send_message.side_effect = [smtplib.SMTPRecipientsRefused({}), None]
+        with patch("utils.smtplib.SMTP_SSL", return_value=smtp):
+            errors = utils.send_emails("me@example.com", "pwd", self.MESSAGES)
+        assert errors[0] is not None and errors[1] is None
+        smtp.login.assert_called_once()
+
+    def test_login_failure_fails_all(self):
+        smtp = MagicMock()
+        smtp.__enter__.return_value = smtp
+        smtp.login.side_effect = smtplib.SMTPAuthenticationError(535, b"bad credentials")
+        with patch("utils.smtplib.SMTP_SSL", return_value=smtp):
+            errors = utils.send_emails("me@example.com", "pwd", self.MESSAGES)
+        assert all("bad credentials" in e for e in errors)
+
+
+class TestGitHubStore:
+    def response(self, payload):
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        resp.read.return_value = json.dumps(payload).encode()
+        return resp
+
+    def test_read_and_write_with_sha(self):
+        file = {"sha": "abc", "content": base64.b64encode("Quim: {}\n".encode()).decode()}
+        store = GitHubStore("token", "user/repo", "main")
+        with patch("storage.urllib.request.urlopen", return_value=self.response(file)) as urlopen:
+            assert store.read("participants/kids.yaml") == "Quim: {}\n"
+            store.write("participants/kids.yaml", "Roc: {}\n", "msg")
+        put = urlopen.call_args_list[-1].args[0]
+        body = json.loads(put.data)
+        assert put.get_method() == "PUT" and body["sha"] == "abc" and body["branch"] == "main"
+        assert base64.b64decode(body["content"]).decode() == "Roc: {}\n"
+        assert put.headers["Authorization"] == "Bearer token"
+
+    def test_http_error(self):
+        import urllib.error
+        err = urllib.error.HTTPError("u", 401, "Unauthorized", {}, None)
+        with patch("storage.urllib.request.urlopen", side_effect=err):
+            with pytest.raises(StorageError, match="401"):
+                GitHubStore("t", "u/r").write("x", "y", "m")
+
+
+class TestPairingDiagram:
+    def test_cycles(self):
+        pairs = {"A": "B", "B": "C", "C": "A", "D": "E", "E": "D"}
+        assert utils.pairing_cycles(pairs) == [["A", "B", "C"], ["D", "E"]]
+
+    def test_dot_has_one_arrow_per_giver(self):
+        pairs = {"Núria": "Biel", "Biel": 'Joan "Xic"', 'Joan "Xic"': "Núria"}
+        dot = utils.pairing_dot(pairs)
+        assert dot.count(" -> ") == 3
+        assert '"Biel" -> "Joan \\"Xic\\""' in dot  # quotes in names are escaped
+
+
+class TestRoster:
+    def kids(self):
+        return [Kid("Quim", "p@example.com", "11-03-2017", exclude=["Mar"]),
+                Kid("Mar", "p@example.com", "04-10-2018", exclude=["Quim"], active=False),
+                Kid("Roc", "n@example.com", "23-06-2020")]
+
+    def test_round_trip(self):
+        rows = roster.rows_from_people(self.kids())
+        assert rows[0]["exclude"] == [1] and rows[1]["playing"] is False
+        people, errors = roster.rows_to_people(rows, is_kids=True)
+        assert not errors
+        assert [(p.name, p.exclude, p.active) for p in people] == [
+            ("Quim", ["Mar"], True), ("Mar", ["Quim"], False), ("Roc", [], True)]
+
+    def test_rename_keeps_exclusions(self):
+        rows = roster.rows_from_people(self.kids())
+        rows[1]["name"] = "Mar M."
+        people, _ = roster.rows_to_people(rows, is_kids=True)
+        assert people[0].exclude == ["Mar M."]
+
+    def test_delete_removes_from_exclusions(self):
+        rows = roster.delete_row(roster.rows_from_people(self.kids()), 1)
+        assert [r["name"] for r in rows] == ["Quim", "Roc"] and rows[0]["exclude"] == []
+
+    def test_blank_rows_ignored_and_errors(self):
+        rows = roster.rows_from_people(self.kids()) + [roster.new_row(9)]
+        assert roster.rows_to_people(rows, is_kids=True)[1] == []
+        rows[-1]["email"] = "x@example.com"
+        _, errors = roster.rows_to_people(rows, is_kids=True)
+        assert errors == ["A la persona número 4 li falta el nom."]
+        rows[-1]["name"] = "Quim"
+        _, errors = roster.rows_to_people(rows, is_kids=True)
+        assert any("surt més d'un cop" in e for e in errors)
+
+    def test_snapshot_round_trip(self):
+        rows = roster.rows_from_people(self.kids())
+        assert roster.rows_from_snapshot(roster.snapshot(rows)) == rows
+        assert roster.next_id(rows) == 3 and roster.next_id([]) == 0
+
+
+class TestHistory:
+    def test_undo_redo(self):
+        h = History("a")
+        assert not h.can_undo and h.undo() is None
+        h.record("b"); h.record("c")
+        assert h.undo() == "b" and h.undo() == "a" and not h.can_undo
+        assert h.redo() == "b" and h.current == "b"
+
+    def test_same_state_is_not_a_change(self):
+        h = History("a")
+        assert h.record("a") is False and not h.can_undo
+
+    def test_new_change_clears_redo(self):
+        h = History("a")
+        h.record("b"); h.undo(); h.record("x")
+        assert not h.can_redo and h.undo() == "a"
+
+    def test_limit(self):
+        h = History(0, limit=3)
+        for i in range(1, 10):
+            h.record(i)
+        assert [h.undo() for _ in range(3)] == [8, 7, 6] and not h.can_undo
+
+
+streamlit = pytest.importorskip("streamlit")
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+
+def demo_app(group="kids"):
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+    at.secrets["DEMO_MODE"] = "true"
+    at.run()
+    if at.radio[0].value != group:
+        at.radio[0].set_value(group).run()
+    return at
+
+
+def field(at, rid, name, group="kids"):
+    """Key of one person's field (name, email, playing, birth, exclude) in the participants list."""
+    return f"p_{group}_{at.session_state[f'rows_version_{group}']}_{rid}_{name}"
+
+
+def row_ids(at, group="kids"):
+    return [r["id"] for r in at.session_state[f"rows_{group}"]]
+
+
+def click(at, key):
+    at.button(key=key).click().run()
+    assert not at.exception
+    return at
+
+
+# Demo kids, in order: Arlet(0) and Biel(1) exclude each other, Clara(2) and Dani(3) too,
+# Ona(4) excludes nobody, Pau(5) is not playing.
+ARLET, BIEL, CLARA, DANI, ONA, PAU = range(6)
+
+
+class TestWebsite:
+    def test_demo_draw_and_send(self):
+        at = demo_app()
+        assert not at.exception
+        assert any("Tot correcte" in s.value for s in at.success)
+        send = next(b for b in at.button if b.label == "🎲 Sorteig")
+        assert send.disabled  # needs the confirmation first
+        at.checkbox(key="confirm_send").check().run()
+        next(b for b in at.button if b.label == "🎲 Sorteig").click().run()
+        assert not at.exception
+        assert any("Fet!" in s.value for s in at.success)
+        statuses = at.dataframe[-1].value["Estat"].tolist()
+        assert statuses and all(s == "✅ Enviat" for s in statuses)
+
+    def test_status_follows_the_list(self):
+        at = demo_app()
+        headers = [h.value for h in at.header]
+        assert headers == ["1. Qui juga aquest any?", "2. El missatge", "3. Sorteig i enviament"]
+        for rid in (ARLET, BIEL, CLARA, DANI):
+            click(at, f"delete_kids_{rid}")
+        assert row_ids(at) == [ONA, PAU]
+        assert not any("Tot correcte" in s.value for s in at.success)
+        assert any("mínim 3" in e.value for e in at.error)
+        assert any("passos 1 i 2" in w.value for w in at.warning)
+
+    def test_untick_playing(self):
+        at = demo_app()
+        at.checkbox(key=field(at, ARLET, "playing")).uncheck().run()
+        assert any("hi juguen 4 persones" in s.value and "No hi juguen: Arlet, Pau" in s.value for s in at.success)
+
+    def test_pick_list_offers_everyone_else(self):
+        at = demo_app()
+        pick = at.multiselect(key=field(at, ARLET, "exclude"))
+        assert pick.value == [BIEL]
+        assert ARLET not in pick.options and "Arlet" not in pick.options  # never yourself
+        assert {"Biel", "Clara", "Dani", "Ona", "Pau"} <= set(map(str, pick.options))
+
+    def test_exclude_everyone_explains_the_problem(self):
+        at = demo_app()
+        at.multiselect(key=field(at, ONA, "exclude")).set_value([ARLET, BIEL, CLARA, DANI, PAU]).run()
+        assert any("Ona té tothom" in e.value for e in at.error)
+
+    def test_rename_updates_pick_lists_and_saved_file(self):
+        at = demo_app()
+        at.text_input(key=field(at, BIEL, "name")).input("Bielet").run()
+        assert not at.exception
+        assert at.multiselect(key=field(at, ARLET, "exclude")).value == [BIEL]  # still Biel's id
+        assert "Bielet" in map(str, at.multiselect(key=field(at, ARLET, "exclude")).options)
+        next(b for b in at.button if "Desa els canvis" in b.label).click().run()
+        saved = yaml.safe_load(at.session_state["demo_store"].files["participants/kids.yaml"])
+        assert saved["Arlet"]["exclude"] == "Bielet" and "Bielet" in saved and "Biel" not in saved
+
+    def test_delete_removes_from_everyones_exclusions(self):
+        at = demo_app()
+        click(at, f"delete_kids_{BIEL}")
+        assert BIEL not in row_ids(at)
+        assert at.multiselect(key=field(at, ARLET, "exclude")).value == []
+        assert not at.error and any("Tot correcte" in s.value for s in at.success)
+
+    def test_add_person(self):
+        at = demo_app()
+        click(at, "add_kids")
+        new = row_ids(at)[-1]
+        assert new == PAU + 1 and not at.error  # an empty new row is simply ignored
+        at.text_input(key=field(at, new, "name")).input("Gal·la").run()
+        assert any("Gal·la: el correu" in e.value for e in at.error)
+        assert any("Gal·la: falta la data de naixement" in e.value for e in at.error)
+        at.text_input(key=field(at, new, "email")).input("familia.riera@example.com").run()
+        at.date_input(key=field(at, new, "birth")).set_value(date(2020, 5, 4)).run()
+        assert not at.error
+        assert any("hi juguen 6 persones" in s.value for s in at.success)
+
+    def test_dry_run_shows_emails_without_sending(self):
+        at = demo_app()
+        assert not at.info  # no demo banner at the top
+        with patch("utils.send_emails") as send:
+            next(b for b in at.button if "Simulacre" in b.label).click().run()  # no confirmation needed
+        send.assert_not_called()
+        assert not at.exception
+        assert at.get("graphviz_chart") and not at.info  # just the diagram, no blue box
+        dot = at.get("graphviz_chart")[0].proto.spec
+        arrows = [line.strip().rstrip(";").split(" -> ") for line in dot.splitlines() if " -> " in line]
+        givers, receivers = [g.strip('"') for g, _ in arrows], [r.strip('"') for _, r in arrows]
+        assert len(arrows) == 5  # Pau is not playing in the demo data
+        assert set(givers) == set(receivers) and "Pau" not in givers
+        assert all(g != r for g, r in zip(givers, receivers))
+        mail_boxes = [e for e in at.expander if "Correu per a" in e.label]
+        assert len(mail_boxes) == 5 and all("@example.com" in e.label for e in mail_boxes)
+        assert "outbox_kids" not in at.session_state  # nothing was really sent
+
+        at.text_area[0].set_value(at.text_area[0].value + "\nAdeu!").run()
+        assert not at.get("graphviz_chart")  # out of date: removed
+
+    def test_real_run_clears_dry_run(self):
+        at = demo_app()
+        next(b for b in at.button if "Simulacre" in b.label).click().run()
+        at.checkbox(key="confirm_send").check().run()
+        next(b for b in at.button if b.label == "🎲 Sorteig").click().run()
+        assert any("Fet!" in s.value for s in at.success)
+        assert not at.get("graphviz_chart")
+        assert "Li toca regalar a" not in at.dataframe[-1].value.columns  # real pairings stay secret
+
+    def test_amic_invisible_is_the_default(self):
+        at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+        at.secrets["DEMO_MODE"] = "true"
+        at.run()
+        assert at.radio[0].value == "adults"
+        assert at.radio[0].options[0].startswith("🌲 Amic Invisible")
+
+    def test_switch_to_adults(self):
+        at = demo_app()
+        at.radio[0].set_value("adults").run()
+        assert not at.exception
+        assert any("5 persones" in s.value for s in at.success)
+        assert not at.date_input  # adults have no birthdate
+
+    def test_message_box_has_no_trailing_empty_line(self):
+        at = demo_app()
+        assert not at.text_area[0].value.endswith("\n")
+        save = next(b for b in at.button if "Desa els canvis" in b.label)
+        assert save.disabled  # trimming the end is not a change
+        at.text_area[0].set_value(at.text_area[0].value + "\nFins aviat!\n\n").run()
+        next(b for b in at.button if "Desa els canvis" in b.label).click().run()
+        saved = at.session_state["demo_store"].files["templates/caga_tio_nens.txt"]
+        assert saved.endswith("Fins aviat!\n")
+
+    def test_message_falls_back_to_this_repos_template(self):
+        from storage import MemoryStore
+        at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+        at.secrets["DEMO_MODE"] = "true"
+        # A data repo with participants but no templates yet.
+        at.session_state["demo_store"] = MemoryStore({
+            "participants/adults.yaml": (ROOT / "demo/adults.yaml").read_text(encoding="utf-8")})
+        at.run()
+        assert not at.exception
+        assert at.text_area[0].value == (ROOT / "templates/amic_invisible_adults.txt").read_text(encoding="utf-8").rstrip()
+
+    def test_bad_placeholder_blocks_sending(self):
+        at = demo_app()
+        at.text_area[0].set_value("Hola {nom}").run()
+        assert any("marca entre claus" in e.value for e in at.error)
+
+    @pytest.mark.parametrize("text, missing", [
+        ("Hola {name}, bon Nadal", "{partner}"),
+        ("Et toca {partner}", "{name}"),
+        ("Hola! Sense marques", "{name} i {partner}"),
+        ("Hola {{name}}, et toca {partner}", "{name}"),  # escaped braces are plain text
+    ])
+    def test_missing_placeholder_blocks_sending(self, text, missing):
+        at = demo_app()
+        at.text_area[0].set_value(text).run()
+        assert any(f"hi falta {missing}" in e.value for e in at.error)
+        assert any("passos 1 i 2" in w.value for w in at.warning)
+        assert at.checkbox(key="confirm_send").disabled  # can't even confirm
+        assert next(b for b in at.button if b.label == "🎲 Sorteig").disabled
+
+    def test_undo_after_deleting_everyone(self):
+        at = demo_app()
+        assert at.button(key="undo").disabled  # nothing to undo yet
+        everyone = row_ids(at)
+        for rid in everyone:
+            click(at, f"delete_kids_{rid}")
+        assert row_ids(at) == []
+        assert any("mínim 3" in e.value for e in at.error)
+
+        for _ in everyone:
+            click(at, "undo")
+        assert row_ids(at) == everyone
+        assert at.multiselect(key=field(at, ARLET, "exclude")).value == [BIEL]  # exclusions restored too
+        assert any("Tot correcte" in s.value for s in at.success)
+        assert at.button(key="undo").disabled
+
+        click(at, "redo")
+        assert row_ids(at) == everyone[1:]
+
+    def test_undo_a_typed_change(self):
+        at = demo_app()
+        at.text_input(key=field(at, ONA, "name")).input("Onatge").run()
+        click(at, "undo")
+        assert at.text_input(key=field(at, ONA, "name")).value == "Ona"
+        click(at, "redo")
+        assert at.text_input(key=field(at, ONA, "name")).value == "Onatge"
+
+    def test_undo_has_ctrl_z(self):
+        at = demo_app()
+        assert at.button(key="undo").proto.shortcut.lower() in ("ctrl+z", "mod+z", "cmd+z")
+
+    def test_login_required(self):
+        at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+        at.secrets["APP_PASSWORD"] = "secret phrase"
+        at.run()
+        assert not at.radio  # nothing visible before logging in
+        at.text_input[0].input("wrong")
+        at.button[0].click().run()
+        assert any("incorrecta" in e.value for e in at.error)
+        assert not at.radio

@@ -1,0 +1,15 @@
+Montse:
+  email: montse@example.com
+  exclude: Joan
+Joan:
+  email: joan@example.com
+  exclude: Montse
+Laia:
+  email: laia@example.com
+  exclude: Oriol
+Oriol:
+  email: oriol@example.com
+  exclude: Laia
+Teresa:
+  email: teresa@example.com
+  exclude:

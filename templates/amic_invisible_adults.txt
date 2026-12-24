@@ -1,0 +1,9 @@
+Hola {name} 👋
+
+Ja tens un amic invisible assignat pel dia de reis!
+
+Aquest any t'ha tocat: {partner}
+
+📍: La Floresta
+📅: 6 de gener
+💸: 25€ max.
