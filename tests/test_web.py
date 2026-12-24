@@ -541,7 +541,7 @@ class TestWebsite:
 
     @staticmethod
     def history_files(store):
-        return {p: t for p, t in store.files.items() if p.startswith("historial/")}
+        return {p: t for p, t in store.files.items() if p.startswith("past_draws/")}
 
     def test_real_draw_is_recorded_with_encrypted_pairings(self):
         import draw_history
@@ -555,7 +555,7 @@ class TestWebsite:
             next(b for b in at.button if b.label == "🎲 Sorteig").click().run()
             assert not at.exception and any("Fet!" in s.value for s in at.success)
         (path, text), = self.history_files(store).items()
-        assert path.startswith("historial/") and path.endswith("_adults.yaml")
+        assert path.startswith("past_draws/") and path.endswith("_adults.yaml")
         entry = draw_history.read_entry(text)
         assert entry["participants"] == sorted(["Montse", "Joan", "Laia", "Oriol", "Teresa"])
         assert (entry["emails_sent"], entry["emails_failed"]) == (5, 0)

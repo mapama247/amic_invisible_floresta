@@ -1,6 +1,6 @@
 """Record of the real draws (never the practice ones), kept in the private data repo.
 
-One YAML file per draw, e.g. historial/2026-12-24_1832_adults.yaml. Who played, when and how many
+One YAML file per draw, e.g. past_draws/2026-12-24_1832_adults.yaml. Who played, when and how many
 emails went out are readable. Who gives to whom is either encrypted with HISTORY_KEY (kept in the
 app's secrets), so opening the repo does not spoil the surprise, or, when no key is given (the
 kids' draw), plain text. read_pairings() reads both, for a future "past draws" page.
@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import yaml
 from cryptography.fernet import Fernet, InvalidToken
 
-FOLDER = "historial"
+FOLDER = "past_draws"
 TIMEZONE = ZoneInfo("Europe/Madrid")  # Streamlit Cloud runs on UTC
 HEADER_ENCRYPTED = ("# Sorteig enviat des de la web. Les parelles (qui regala a qui) estan xifrades amb\n"
                     "# HISTORY_KEY, la clau guardada als Secrets de la web. No editis aquest fitxer.\n")

@@ -41,7 +41,7 @@ def test_valid_key():
 
 
 def test_entry_path_and_local_time():
-    assert dh.entry_path("kids", SENT_AT) == "historial/2026-12-24_1832_kids.yaml"
+    assert dh.entry_path("kids", SENT_AT) == "past_draws/2026-12-24_1832_kids.yaml"
     assert dh.now().utcoffset() is not None  # always with the time zone
 
 
