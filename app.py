@@ -12,7 +12,7 @@ import os
 import random
 import string
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -27,8 +27,6 @@ from history import History
 from storage import GitHubStore, LocalStore, MemoryStore, StorageError
 
 ROOT = Path(__file__).parent
-SENT_LOG = "participants/sent_log.yaml"
-RESEND_WARNING_DAYS = 45
 HEADER_IMAGE = ROOT / "assets" / "header.webp"
 PAGE_STYLE = """<style>
 [data-testid="stHeader"] {display: none;}
@@ -276,20 +274,6 @@ def load_group(store, key):
     st.session_state[f"saved_template_{key}"] = template
 
 
-def read_sent_log(store):
-    try:
-        text = store.read(SENT_LOG)
-        return yaml.safe_load(text) or {} if text else {}
-    except (StorageError, yaml.YAMLError):
-        return {}
-
-
-def record_sent(store, key, count):
-    log = read_sent_log(store)
-    log[key] = {"sent_at": datetime.now().isoformat(timespec="minutes"), "emails": count}
-    store.write(SENT_LOG, yaml.safe_dump(log, sort_keys=False), f"Record {key} draw sent (website)")
-
-
 def history_key():
     """Key that encrypts the pairings in the draw history. Demo: a throwaway one."""
     if DEMO:
@@ -509,20 +493,6 @@ def draw_outbox(participants, text):
 outbox = st.session_state.get(outbox_key)
 
 if outbox is None:
-    last = read_sent_log(store).get(key)
-    recent = False
-    if last and last.get("sent_at"):
-        try:
-            sent_at = datetime.fromisoformat(str(last["sent_at"]))
-            recent = datetime.now() - sent_at < timedelta(days=RESEND_WARNING_DAYS)
-        except ValueError:
-            pass
-    resend_ok = True
-    if recent:
-        st.warning(f"Aquest sorteig ja es va enviar el {sent_at:%d-%m-%Y} a les {sent_at:%H:%M}. "
-                   "Si el tornes a fer, sortiran parelles **noves** i la gent rebrà dos correus diferents.")
-        resend_ok = st.checkbox("Ho sé, vull fer un sorteig nou igualment")
-
     st.write("**🧪 Simulacre**: fa un sorteig de prova i et mostra quins correus s'enviarien, "
              "sense enviar res.")
     st.write("**🎲 Sorteig**: fa el sorteig i envia els correus sense mostrar els aparellaments.")
@@ -535,7 +505,7 @@ if outbox is None:
         dry_run = st.button("🧪 Simulacre", disabled=not ready, width="stretch")
     with real_col:
         real_run = st.button("🎲 Sorteig", type="primary",
-                             disabled=not (ready and mail_ready and history_ready and confirmed and resend_ok),
+                             disabled=not (ready and mail_ready and history_ready and confirmed),
                              width="stretch")
 
     if dry_run:
@@ -548,10 +518,6 @@ if outbox is None:
         with st.spinner("Enviant correus..."):
             deliver(outbox)
         save_draw_record(store, key, outbox)
-        try:
-            record_sent(store, key, sum(m["error"] is None for m in outbox))
-        except StorageError as e:
-            st.warning(f"Els correus han sortit, però no s'ha pogut apuntar l'enviament: {e}")
         st.rerun()
 
     dry = st.session_state.get(dry_key)

@@ -55,12 +55,13 @@ templates/caga_tio_nens.txt           # optional
 
 The website only reads those files: edits made on the page last while it is open, and the
 "Tornar a la versió per defecte" button reloads them. After each real draw (never a practice one)
-it writes two things there: `participants/sent_log.yaml` (date of the last send, for the "already
-sent" warning) and a file in `past_draws/`, e.g. `past_draws/2026-12-24_1832_adults.yaml`, with the
+it writes one file in `past_draws/`, e.g. `past_draws/2026-12-24_1832_adults.yaml`, with the
 date, who played, how many emails went out and who gives to whom. For the adults, the pairings
 are encrypted with `HISTORY_KEY`, so opening the repo doesn't spoil the surprise; the kids' ones
-are plain text. `draw_history.read_pairings()` reads both (with the key for the encrypted ones). Locally, `participants/` is git-ignored: keep your
-own copy there for `run.sh` and for running the website on your computer.
+are plain text. `draw_history.read_pairings()` reads both (with the key for the encrypted ones).
+
+Locally, `participants/` is git-ignored: keep your own copy there for `run.sh` and for running the
+website on your computer.
 
 **Run it with your real data on your computer:** copy `.streamlit/secrets.toml.example` to
 `.streamlit/secrets.toml` and fill it in (or keep using `.env` and just add `APP_PASSWORD`),

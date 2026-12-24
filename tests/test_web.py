@@ -556,6 +556,7 @@ class TestWebsite:
             assert not at.exception and any("Fet!" in s.value for s in at.success)
         (path, text), = self.history_files(store).items()
         assert path.startswith("past_draws/") and path.endswith("_adults.yaml")
+        assert sorted(store.files) == sorted(["participants/adults.yaml", "participants/kids.yaml", path])  # nothing else
         entry = draw_history.read_entry(text)
         assert entry["participants"] == sorted(["Montse", "Joan", "Laia", "Oriol", "Teresa"])
         assert (entry["emails_sent"], entry["emails_failed"]) == (5, 0)
