@@ -1,4 +1,5 @@
 import base64
+import time
 import json
 import smtplib
 from datetime import date
@@ -428,6 +429,27 @@ class TestWebsite:
     def test_undo_has_ctrl_z(self):
         at = demo_app()
         assert at.button(key="undo").proto.shortcut.lower() in ("ctrl+z", "mod+z", "cmd+z")
+
+    def test_login_locks_after_ten_failures(self):
+        import streamlit as st
+        st.cache_resource.clear()  # the failure count is shared by every visitor (and test)
+        try:
+            at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+            at.secrets["APP_PASSWORD"] = "secret phrase"
+            at.run()
+            for attempt in range(10):
+                at.text_input[0].input(f"wrong {attempt}")
+                at.button[0].click().run()
+                assert any("incorrecta" in e.value for e in at.error)
+            at.run()
+            assert not at.text_input  # no password box while locked
+            assert any("Massa intents fallits" in e.value and "15 minuts" in e.value for e in at.error)
+            # The oldest failure expires after 15 minutes, freeing one attempt.
+            with patch("time.time", return_value=time.time() + 15 * 60 + 1):
+                at.run()
+            assert at.text_input and not at.error
+        finally:
+            st.cache_resource.clear()
 
     def test_login_required(self):
         at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)

@@ -6,6 +6,7 @@ Settings come from Streamlit secrets (.streamlit/secrets.toml or the Streamlit C
 falling back to environment variables / .env. See README.md.
 """
 import hmac
+import math
 import os
 import random
 import string
@@ -56,6 +57,9 @@ PAGE_STYLE = """<style>
 .st-key-table_undo button {color: #8a7b6c; font-size: 0.85rem;}
 </style>"""
 REQUIRED_PLACEHOLDERS = ("name", "partner")
+# Login: at most this many wrong passwords in any rolling window, counted for all visitors together.
+MAX_LOGIN_FAILURES = 10
+LOGIN_WINDOW_SECONDS = 15 * 60
 
 GROUPS = {  # the first one is selected when the page opens
     "adults": {
@@ -138,13 +142,17 @@ def login_gate():
 
     failures = login_failures()
     now = time.time()
-    failures[:] = [t for t in failures if now - t < 15 * 60]
-    if len(failures) >= 10:
-        st.error("Massa intents fallits. Torna-ho a provar d'aquí a 15 minuts.")
+    failures[:] = [t for t in failures if now - t < LOGIN_WINDOW_SECONDS]
+    if len(failures) >= MAX_LOGIN_FAILURES:
+        # Each failure stops counting LOGIN_WINDOW_SECONDS after it happened: wait for the oldest one.
+        minutes = max(1, math.ceil((LOGIN_WINDOW_SECONDS - (now - failures[0])) / 60))
+        st.error(f"Massa intents fallits. Torna-ho a provar d'aquí a {minutes} "
+                 f"{'minut' if minutes == 1 else 'minuts'}.")
         st.stop()
 
     with st.form("login"):
-        password = st.text_input("Contrasenya de la família", type="password")
+        # "current-password": a login, not a sign-up, so browsers offer to fill/save it, not invent a new one.
+        password = st.text_input("Contrasenya", type="password", autocomplete="current-password")
         submitted = st.form_submit_button("Entra")
     if submitted:
         if hmac.compare_digest(password.encode(), expected.encode()):
