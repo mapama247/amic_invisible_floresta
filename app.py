@@ -415,31 +415,15 @@ tpl_error = template_error(template, group["kids"])
 if tpl_error:
     st.error(tpl_error)
 
-# ---- save
+# ---- back to the default (what is in the data repo). The website never changes the data repo:
+# edits only last while the page is open, and the draw uses what is on screen.
 new_people_yaml = utils.participants_to_yaml(people) if people else ""
-dirty = not row_errors and (new_people_yaml != st.session_state[f"saved_people_{key}"]
-                            or template != st.session_state[f"saved_template_{key}"])
-save_col, reload_col = st.columns(2)
-with save_col:
-    if st.button("💾 Desa els canvis per l'any que ve", disabled=not dirty, width="stretch"):
-        try:
-            if new_people_yaml != st.session_state[f"saved_people_{key}"]:
-                store.write(group["participants"], new_people_yaml, f"Update {key} participants (website)")
-            if template != st.session_state[f"saved_template_{key}"]:
-                store.write(group["template"], template.rstrip() + "\n", f"Update {key} email template (website)")
-            st.session_state[f"saved_people_{key}"] = new_people_yaml
-            st.session_state[f"saved_template_{key}"] = template
-            st.toast("Canvis desats ✅")
-            st.rerun()
-        except StorageError as e:
-            st.error(f"No s'han pogut desar els canvis: {e}")
-with reload_col:
-    if st.button("⏮️ Torna a l'última versió desada", disabled=not dirty, width="stretch"):
-        st.session_state[f"reload_{key}"] = True
-        st.rerun()
-if dirty:
-    st.caption("Tens canvis sense desar. No cal desar-los per fer el sorteig: només serveixen "
-               "perquè l'any que ve ja hi siguin.")
+changed = bool(row_errors) or (new_people_yaml != st.session_state[f"saved_people_{key}"]
+                               or template != st.session_state[f"saved_template_{key}"])
+if st.button("⏮️ Tornar a la versió per defecte", disabled=not changed, width="stretch",
+             help="Desfà els canvis i torna a carregar la llista i el missatge guardats."):
+    st.session_state[f"reload_{key}"] = True
+    st.rerun()
 
 # ---- 3. draw & send
 st.header("3. Sorteig i enviament")

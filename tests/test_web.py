@@ -214,6 +214,10 @@ streamlit = pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 
+def default_button(at):
+    return next(b for b in at.button if b.label == "⏮️ Tornar a la versió per defecte")
+
+
 def demo_app(group="kids"):
     at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
     at.secrets["DEMO_MODE"] = "true"
@@ -285,15 +289,12 @@ class TestWebsite:
         at.multiselect(key=field(at, ONA, "exclude")).set_value([ARLET, BIEL, CLARA, DANI, PAU]).run()
         assert any("Ona té tothom" in e.value for e in at.error)
 
-    def test_rename_updates_pick_lists_and_saved_file(self):
+    def test_rename_updates_pick_lists(self):
         at = demo_app()
         at.text_input(key=field(at, BIEL, "name")).input("Bielet").run()
         assert not at.exception
         assert at.multiselect(key=field(at, ARLET, "exclude")).value == [BIEL]  # still Biel's id
         assert "Bielet" in map(str, at.multiselect(key=field(at, ARLET, "exclude")).options)
-        next(b for b in at.button if "Desa els canvis" in b.label).click().run()
-        saved = yaml.safe_load(at.session_state["demo_store"].files["participants/kids.yaml"])
-        assert saved["Arlet"]["exclude"] == "Bielet" and "Bielet" in saved and "Biel" not in saved
 
     def test_delete_removes_from_everyones_exclusions(self):
         at = demo_app()
@@ -362,12 +363,32 @@ class TestWebsite:
     def test_message_box_has_no_trailing_empty_line(self):
         at = demo_app()
         assert not at.text_area[0].value.endswith("\n")
-        save = next(b for b in at.button if "Desa els canvis" in b.label)
-        assert save.disabled  # trimming the end is not a change
-        at.text_area[0].set_value(at.text_area[0].value + "\nFins aviat!\n\n").run()
-        next(b for b in at.button if "Desa els canvis" in b.label).click().run()
-        saved = at.session_state["demo_store"].files["templates/caga_tio_nens.txt"]
-        assert saved.endswith("Fins aviat!\n")
+        assert default_button(at).disabled  # trimming the end is not a change
+
+    def test_back_to_default_reloads_and_never_writes(self):
+        at = demo_app()
+        store = at.session_state["demo_store"]
+        before = dict(store.files)
+        assert default_button(at).disabled  # nothing changed yet
+        assert not any("Desa" in b.label for b in at.button)  # no way to save
+        at.text_input(key=field(at, BIEL, "name")).input("Bielet").run()
+        at.text_area[0].set_value("Hola {name}, regala a {partner}").run()
+        click(at, f"delete_kids_{CLARA}")
+        assert not default_button(at).disabled
+        default_button(at).click().run()
+        assert not at.exception
+        names = [at.text_input(key=field(at, rid, "name")).value for rid in row_ids(at)]
+        assert names == ["Arlet", "Biel", "Clara", "Dani", "Ona", "Pau"]
+        assert "Hola {name}, regala a {partner}" != at.text_area[0].value
+        assert default_button(at).disabled
+        assert store.files == before  # the data repo was never written
+
+    def test_back_to_default_works_with_errors_on_screen(self):
+        at = demo_app()
+        at.text_input(key=field(at, BIEL, "name")).input("").run()
+        assert at.error and not default_button(at).disabled  # a broken list can be reset
+        default_button(at).click().run()
+        assert not at.error and at.text_input(key=field(at, BIEL, "name")).value == "Biel"
 
     def test_message_falls_back_to_this_repos_template(self):
         from storage import MemoryStore
