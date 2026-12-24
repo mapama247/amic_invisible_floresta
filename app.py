@@ -57,8 +57,9 @@ PAGE_STYLE = """<style>
 .st-key-table_undo kbd {display: none;}
 .st-key-table_undo {margin-top: -0.5rem;}
 .st-key-table_undo button {color: #8a7b6c; font-size: 0.85rem;}
-/* Message box: no "Press Ctrl+Enter to apply"; clicking anywhere outside the box applies it too. */
-[class*="st-key-template_"] [data-testid="InputInstructions"] {display: none;}
+/* No "Press Enter to apply" hints: leaving a box applies it too. Kept only in the login form,
+   where Enter really is how you log in. */
+[data-testid="InputInstructions"]:not([data-testid="stForm"] *) {display: none;}
 </style>"""
 REQUIRED_PLACEHOLDERS = ("name", "partner")
 # Login: at most this many wrong passwords in any rolling window, counted for all visitors together.
