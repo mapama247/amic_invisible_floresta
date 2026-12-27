@@ -642,6 +642,16 @@ class TestWebsite:
         entry = draw_history.read_entry(text)
         assert len(entry["pairings"]) == 5 and "pairings_encrypted" not in entry  # Pau is not playing
 
+    def test_password_hint_only_on_request(self):
+        at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
+        at.secrets["APP_PASSWORD"] = "secret phrase"
+        at.run()
+        assert not any("gossos" in c.value for c in at.caption)
+        at.button(key="password_hint").click().run()
+        assert any("gossos" in c.value for c in at.caption)
+        assert not any(b.key == "password_hint" for b in at.button)  # the button goes once used
+        assert not at.error  # asking for the hint is not a failed login
+
     def test_login_required(self):
         at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30)
         at.secrets["APP_PASSWORD"] = "secret phrase"

@@ -101,6 +101,8 @@ PAGE_STYLE = """<style>
 .st-key-mail_test_row > :first-child {flex-shrink: 0;}
 /* Undo/redo: no shortcut badge on the button (it is in the tooltip), smaller grey text. */
 .st-key-table_undo kbd {display: none;}
+/* Login: the "No la recordo" button, small and grey like the undo/redo ones. */
+.st-key-password_hint button {color: #8a7b6c; font-size: 0.85rem;}
 .st-key-table_actions {flex-wrap: nowrap;}
 .st-key-table_actions button {white-space: nowrap;}
 .st-key-table_undo button {color: #8a7b6c; font-size: 0.85rem;}
@@ -208,8 +210,14 @@ def login_gate():
         # "current-password": a login, not a sign-up, so browsers offer to fill/save it, not invent a new one.
         password = st.text_input("Contrasenya", type="password", autocomplete="current-password")
         # Under the box rather than inside it: a placeholder cannot wrap and gets cut off on phones.
-        st.caption("Els 4 primers gossos de La Floresta, per ordre de defunció, tot junt i en minúscules.")
+        if st.session_state.get("show_password_hint"):
+            st.caption("Els 4 primers gossos de La Floresta, per ordre de defunció, tot junt i en minúscules.")
         submitted = st.form_submit_button("Entra")
+    # The hint only on request, from a discreet button. Outside the form: a button inside it would
+    # submit the form, and count as a failed login.
+    if not st.session_state.get("show_password_hint"):
+        st.button("No la recordo", icon=":material/help:", type="tertiary", size="small", key="password_hint",
+                  on_click=lambda: st.session_state.update(show_password_hint=True))
     if submitted:
         if hmac.compare_digest(password.encode(), expected.encode()):
             st.session_state.authenticated = True
@@ -396,7 +404,7 @@ def deliver(outbox):
 
 # ---------------------------------------------------------------- page
 
-st.set_page_config(page_title="Amic Invisible", page_icon="🎁", layout="centered")
+st.set_page_config(page_title="Amic Invisible La Floresta", page_icon="🎁", layout="centered")
 login_gate()
 store = get_store()
 
@@ -503,9 +511,9 @@ if not row_errors and not problems:
 
 # ---- 2. message
 st.header("2. Missatge")
-placeholders = "`{name}` (qui rep el correu), `{partner}` (a qui ha de regalar)" + (
-    ", `{age}` (edat de qui rep el regal)" if group["kids"] else "")
-st.caption(f"Marques disponibles: {placeholders}.")
+placeholders = ["`{name}`: Nom de qui fa el regal", "`{partner}`: Nom de qui rep el regal"] + (
+    ["`{age}`: Edat de qui rep el regal"] if group["kids"] else [])
+st.caption("Marques disponibles:\n" + "".join(f"\n* {p}" for p in placeholders))
 # Streamlit forgets a box's text while the box is not on screen (e.g. while the other group is shown),
 # so keep our own copy and put it back.
 if f"template_{key}" not in st.session_state:

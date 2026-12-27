@@ -1,6 +1,6 @@
 # Amic Invisible La Floresta
 
-Secret santa program to randomly pair participants and notify them via email.
+Sorteig de l'amic invisible que es celebra anualment a La Floresta
 
 ### How To Use
 - Install dependencies: `pip install -r requirements.txt`
