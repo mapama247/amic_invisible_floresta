@@ -45,7 +45,20 @@ PAGE_STYLE = """<style>
 }
 @media (max-width: 639.98px) {
   .st-key-roster_head {display: none;}
-  [class*="st-key-roster_row_"] {border: 1px solid #e6d9c7; border-radius: 10px; padding: 0.5rem 0.75rem;}
+  [class*="st-key-roster_row_"] {border: 1px solid #e6d9c7; border-radius: 10px; padding: 0.5rem 0.75rem;
+                                 position: relative;}
+  /* "Juga" stays top-left; the delete button sits in the top-right corner, on the same line. */
+  [class*="st-key-roster_row_"] [data-testid="stColumn"]:has([class*="st-key-delete_"]) {
+    position: absolute; top: 0.25rem; right: 0.5rem; width: auto !important; min-width: 0 !important;}
+  /* Kids: name and birth date side by side, half each. */
+  [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) {flex-wrap: wrap;}
+  [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_name"]),
+  [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_birth"]) {
+    flex: 1 1 calc(50% - 0.5rem) !important; width: calc(50% - 0.5rem) !important; min-width: 0 !important;}
+  [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_name"]) {order: 1;}
+  [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_birth"]) {order: 2;}
+  [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_email"]) {order: 3;}
+  [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_exclude"]) {order: 4;}
 }
 /* Pick-lists: when the names don't fit on one line, wrap onto more lines instead of hiding them. */
 [data-testid="stMultiSelectTagsContainer"] {flex-wrap: wrap; overflow: visible; height: auto; max-height: none;}
@@ -159,7 +172,7 @@ def login_gate():
         # "current-password": a login, not a sign-up, so browsers offer to fill/save it, not invent a new one.
         password = st.text_input("Contrasenya", type="password", autocomplete="current-password")
         # Under the box rather than inside it: a placeholder cannot wrap and gets cut off on phones.
-        st.caption("Els 6 primers gossos de La Floresta, per ordre de defunció, tot junt i en minúscules.")
+        st.caption("Els 4 primers gossos de La Floresta, per ordre de defunció, tot junt i en minúscules.")
         submitted = st.form_submit_button("Entra")
     if submitted:
         if hmac.compare_digest(password.encode(), expected.encode()):
@@ -341,13 +354,13 @@ if f"rows_{key}" not in st.session_state or st.session_state.pop(f"reload_{key}"
 # ---- 1. participants
 st.header("1. Qui juga aquest any?")
 
-columns = [  # (field, title, relative width, explanation); only the last column needs explaining
-    ("playing", COL_PLAYING, 0.6, None),
-    ("name", COL_NAME, 1.15, None),
-    ("email", COL_EMAIL, 2.3, None),
-] + ([("birth", COL_BIRTH, 1.65, None)] if group["kids"] else []) + [
-    ("exclude", COL_EXCLUDE, 4.6, "A qui no li pot tocar (germans, parelles...)."),
-    ("delete", "", 0.35, None),
+columns = [  # (field, title, relative width)
+    ("playing", COL_PLAYING, 0.6),
+    ("name", COL_NAME, 1.15),
+    ("email", COL_EMAIL, 2.3),
+] + ([("birth", COL_BIRTH, 1.65)] if group["kids"] else []) + [
+    ("exclude", COL_EXCLUDE, 4.6),
+    ("delete", "", 0.35),
 ]
 widths = [c[2] for c in columns]
 
@@ -355,30 +368,29 @@ sync_rows(key)  # so every pick-list already shows names as just typed
 rows = st.session_state[f"rows_{key}"]
 names = {r["id"]: r["name"].strip() for r in rows}
 
-# Column titles with an (i) explanation. Hidden on phones, where each field has its own label.
+# Column titles. Hidden on phones, where each field has its own label.
 with st.container(key="roster_head"):
-    for cell, (_, title, _, explanation) in zip(st.columns(widths, vertical_alignment="bottom"), columns):
+    for cell, (_, title, _) in zip(st.columns(widths, vertical_alignment="bottom"), columns):
         if title:
-            cell.markdown(f"**{title}**", help=explanation)
+            cell.markdown(f"**{title}**")
 
-for position, r in enumerate(rows):
+for r in rows:
     rid = r["id"]
     with st.container(key=f"roster_row_{rid}"):
         cells = st.columns(widths, vertical_alignment="center")
-        for cell, (field, title, _, explanation) in zip(cells, columns):
+        for cell, (field, title, _) in zip(cells, columns):
             wkey = widget_key(key, field, rid)
-            explanation = explanation if position == 0 else None  # once is enough on phones
             if field == "playing":
-                cell.checkbox(title, value=r["playing"], key=wkey, help=explanation)
+                cell.checkbox(title, value=r["playing"], key=wkey)
             elif field in ("name", "email"):
-                cell.text_input(title, value=r[field], key=wkey, help=explanation, placeholder=title)
+                cell.text_input(title, value=r[field], key=wkey, placeholder=title)
             elif field == "birth":
                 cell.date_input(title, value=r["birth"], min_value=date(1990, 1, 1), max_value=date.today(),
-                                format="DD/MM/YYYY", key=wkey, help=explanation)
+                                format="DD/MM/YYYY", key=wkey)
             elif field == "exclude":
                 options = [o for o in names if o != rid and names[o]]
                 cell.multiselect(title, options, default=[e for e in r["exclude"] if e in options],
-                                 format_func=lambda o: names.get(o, "?"), key=wkey, help=explanation,
+                                 format_func=lambda o: names.get(o, "?"), key=wkey,
                                  placeholder="Ningú")
             else:
                 cell.button("Esborra", icon=":material/delete:", key=f"delete_{key}_{rid}", type="tertiary",
