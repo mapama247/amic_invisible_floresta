@@ -264,7 +264,7 @@ class TestWebsite:
     def test_status_follows_the_list(self):
         at = demo_app()
         headers = [h.value for h in at.header]
-        assert headers == ["1. Qui juga aquest any?", "2. El missatge", "3. Sorteig i enviament"]
+        assert headers == ["1. Participants", "2. Missatge", "3. Sorteig"]
         for rid in (ARLET, BIEL, CLARA, DANI):
             click(at, f"delete_kids_{rid}")
         assert row_ids(at) == [ONA, PAU]
@@ -315,6 +315,18 @@ class TestWebsite:
         at.date_input(key=field(at, new, "birth")).set_value(date(2020, 5, 4)).run()
         assert not at.error
         assert any("hi juguen 6 persones" in s.value for s in at.success)
+
+    def test_cards_start_closed_and_open_on_click(self):
+        """On phones a card shows only Juga and the name until it is opened; new people start open."""
+        at = demo_app()
+        assert at.session_state["open_rows_kids"] == set()
+        click(at, f"toggle_kids_{BIEL}")
+        assert at.session_state["open_rows_kids"] == {BIEL}
+        assert at.button(key=f"toggle_kids_{BIEL}").label == "Amaga"
+        click(at, f"toggle_kids_{BIEL}")
+        assert at.session_state["open_rows_kids"] == set()
+        click(at, "add_kids")
+        assert at.session_state["open_rows_kids"] == {PAU + 1}
 
     def test_dry_run_shows_emails_without_sending(self):
         at = demo_app()

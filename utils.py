@@ -253,8 +253,11 @@ def pairing_cycles(pairs: dict) -> List[List[str]]:
         cycles.append(cycle)
     return cycles
 
-def pairing_dot(pairs: dict) -> str:
-    """Graphviz diagram of the draw: every loop drawn as a ring of names with arrows."""
+def pairing_dot(pairs: dict, narrow: bool = False) -> str:
+    """Graphviz diagram of the draw: every loop drawn as a ring of names with arrows.
+
+    The page shrinks the drawing to its width, so on a phone (narrow) the loops go one under
+    the other, with bigger names, instead of side by side."""
     colors = ["#b3261e", "#2e6b3a", "#9a6b00", "#1f4e79"]
 
     def quote(name):
@@ -262,8 +265,9 @@ def pairing_dot(pairs: dict) -> str:
 
     lines = [
         "digraph sorteig {",
-        '  layout=circo; bgcolor="transparent"; mindist=0.5; pad=0.2; pack=40; packmode="array_c1";',
-        '  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=15, '
+        '  layout=circo; bgcolor="transparent"; mindist=0.5; pad=0.2; pack=40; '
+        + ('packmode="array_1";' if narrow else 'packmode="array_c1";'),
+        f'  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize={24 if narrow else 15}, '
         'fontcolor="white", penwidth=0, margin="0.25,0.12"];',
         '  edge [color="#6b5a4a", penwidth=2, arrowsize=0.9];',
     ]

@@ -38,10 +38,12 @@ PAGE_STYLE = """<style>
 [data-testid="stElementContainer"]:has([data-testid="stDataFrame"])
   [data-testid="stElementToolbarButton"]:not(:has([aria-label="Delete row(s)"])) {display: none !important;}
 /* Participants list (step 1). Wide screens: one line per person under the column titles, so the
-   fields' own labels are hidden. Phones: the columns stack, so no titles row and each person is a card. */
+   fields' own labels are hidden, and everything is always shown. Phones: the columns stack, so no
+   titles row and each person is a card, closed (only Juga and the name) until its arrow opens it. */
 @media (min-width: 640px) {
   [class*="st-key-roster_row_"] [data-testid="stWidgetLabel"] {display: none;}
   [class*="st-key-delete_"] button p {display: none;}
+  [class*="st-key-toggle_"] {display: none;}
 }
 @media (max-width: 639.98px) {
   .st-key-roster_head {display: none;}
@@ -59,6 +61,22 @@ PAGE_STYLE = """<style>
   [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_birth"]) {order: 2;}
   [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_email"]) {order: 3;}
   [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_exclude"]) {order: 4;}
+  [class*="st-key-toggle_"] button p {display: none;}
+  /* Closed card: one line with the tick box, the name and the arrow that opens it. */
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] {
+    flex-wrap: nowrap !important; align-items: center;}
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="_email"]),
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="_birth"]),
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="_exclude"]),
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [class*="st-key-delete_"],
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stWidgetLabel"],
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [class*="_playing"] [data-testid="stMarkdownContainer"] {display: none;}
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="_playing"]) {
+    flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; order: 0;}
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="_name"]) {
+    flex: 1 1 auto !important; width: auto !important; min-width: 0 !important; order: 1;}
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="st-key-delete_"]) {
+    position: static; flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; order: 2;}
 }
 /* Pick-lists: when the names don't fit on one line, wrap onto more lines instead of hiding them. */
 [data-testid="stMultiSelectTagsContainer"] {flex-wrap: wrap; overflow: visible; height: auto; max-height: none;}
@@ -218,7 +236,18 @@ def begin_change(key):
 def add_person(key):
     begin_change(key)
     rows = st.session_state[f"rows_{key}"]
-    rows.append(roster.new_row(roster.next_id(rows)))
+    row = roster.new_row(roster.next_id(rows))
+    rows.append(row)
+    open_rows(key).add(row["id"])  # on phones a new person's card starts open, to fill everything in
+
+
+def open_rows(key):
+    """Ids of the people whose card is open on phones (there, a card shows only Juga and the name)."""
+    return st.session_state.setdefault(f"open_rows_{key}", set())
+
+
+def toggle_row(key, row_id):
+    open_rows(key).symmetric_difference_update({row_id})
 
 
 def delete_person(key, row_id):
@@ -352,7 +381,7 @@ if f"rows_{key}" not in st.session_state or st.session_state.pop(f"reload_{key}"
         st.stop()
 
 # ---- 1. participants
-st.header("1. Qui juga aquest any?")
+st.header("1. Participants")
 
 columns = [  # (field, title, relative width)
     ("playing", COL_PLAYING, 0.6),
@@ -376,7 +405,8 @@ with st.container(key="roster_head"):
 
 for r in rows:
     rid = r["id"]
-    with st.container(key=f"roster_row_{rid}"):
+    is_open = rid in open_rows(key)
+    with st.container(key=f"roster_row_{rid}" + ("_open" if is_open else "")):
         cells = st.columns(widths, vertical_alignment="center")
         for cell, (field, title, _) in zip(cells, columns):
             wkey = widget_key(key, field, rid)
@@ -393,7 +423,11 @@ for r in rows:
                                  format_func=lambda o: names.get(o, "?"), key=wkey,
                                  placeholder="Ningú")
             else:
-                cell.button("Esborra", icon=":material/delete:", key=f"delete_{key}_{rid}", type="tertiary",
+                buttons = cell.container(horizontal=True, gap="small", horizontal_alignment="right")
+                buttons.button("Amaga" if is_open else "Mostra", key=f"toggle_{key}_{rid}", type="tertiary",
+                               icon=":material/expand_less:" if is_open else ":material/expand_more:",
+                               on_click=toggle_row, args=(key, rid))
+                buttons.button("Esborra", icon=":material/delete:", key=f"delete_{key}_{rid}", type="tertiary",
                             help=f"Esborra {names[rid] or 'aquesta persona'}",
                             on_click=delete_person, args=(key, rid))
 sync_rows(key)
@@ -431,7 +465,7 @@ if not row_errors and not problems:
                + (f" No hi juguen: {', '.join(absent)}." if absent else ""))
 
 # ---- 2. message
-st.header("2. El missatge")
+st.header("2. Missatge")
 placeholders = "`{name}` (qui rep el correu), `{partner}` (a qui ha de regalar)" + (
     ", `{age}` (edat de qui rep el regal)" if group["kids"] else "")
 st.caption(f"Revisa el lloc, la data i el pressupost. Marques disponibles: {placeholders}.")
@@ -456,7 +490,7 @@ if st.button("⏮️ Tornar a la versió per defecte", disabled=not changed, wid
     st.rerun()
 
 # ---- 3. draw & send
-st.header("3. Sorteig i enviament")
+st.header("3. Sorteig")
 ready = not row_errors and not tpl_error and not problems
 mail = email_settings()
 mail_ready = DEMO or (mail["sender_addr"] and mail["sender_pwd"])
@@ -537,20 +571,24 @@ if outbox is None:
         st.session_state.pop(dry_key)  # the table or the message changed since: it's out of date
         dry = None
     if dry:
-        # No fullscreen/toolbar for the diagram: hide it for this container only.
+        # No fullscreen/toolbar for the diagram. Two drawings: loops side by side on wide screens,
+        # one under the other with bigger names on phones (which can't zoom into it).
         st.html("<style>[class*='st-key-dry_run_diagram'] [data-testid='stElementToolbar']"
-                "{display: none !important;}</style>")
-        with st.container(key=f"dry_run_diagram_{key}"):
-            st.graphviz_chart(utils.pairing_dot({m["name"]: m["partner"] for m in dry["outbox"]}),
-                              alt="Diagrama del sorteig de prova: qui regala a qui")
+                "{display: none !important;}"
+                "@media (max-width: 639.98px) {[class*='st-key-dry_run_diagram_wide'] {display: none;}}"
+                "@media (min-width: 640px) {[class*='st-key-dry_run_diagram_narrow'] {display: none;}}"
+                "</style>")
+        pairs = {m["name"]: m["partner"] for m in dry["outbox"]}
+        for layout in ("wide", "narrow"):
+            with st.container(key=f"dry_run_diagram_{layout}_{key}"):
+                st.graphviz_chart(utils.pairing_dot(pairs, narrow=layout == "narrow"),
+                                  alt="Diagrama del sorteig de prova: qui regala a qui")
         st.write("I aquests serien els correus:")
         for m in dry["outbox"]:
-            with st.expander(f"✉️ Correu per a {m['name']} ({m['to']})"):
+            # The address always on its own line, so every box looks the same.
+            with st.expander(f"✉️ Correu per a {m['name']}  \n({m['to']})"):
                 st.markdown(f"**Assumpte:** {m['subject']}")
                 st.text(m["body"])
-        if st.button("Amaga el simulacre"):
-            st.session_state.pop(dry_key)
-            st.rerun()
 else:
     failed = [m for m in outbox if m["error"] is not None]
     if not failed:
