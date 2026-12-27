@@ -242,6 +242,12 @@ def click(at, key):
     return at
 
 
+def delete(at, rid, group="kids"):
+    """Press a person's delete button and confirm in the pop-up."""
+    click(at, f"delete_{group}_{rid}")
+    return click(at, "confirm_delete")
+
+
 # Demo kids, in order: Arlet(0) and Biel(1) exclude each other, Clara(2) and Dani(3) too,
 # Ona(4) excludes nobody, Pau(5) is not playing.
 ARLET, BIEL, CLARA, DANI, ONA, PAU = range(6)
@@ -251,7 +257,7 @@ class TestWebsite:
     def test_demo_draw_and_send(self):
         at = demo_app()
         assert not at.exception
-        assert any("Tot correcte" in s.value for s in at.success)
+        assert any("el sorteig és possible" in s.value for s in at.success)
         send = next(b for b in at.button if b.label == "🎲 Sorteig")
         assert send.disabled  # needs the confirmation first
         at.checkbox(key="confirm_send").check().run()
@@ -266,16 +272,16 @@ class TestWebsite:
         headers = [h.value for h in at.header]
         assert headers == ["1. Participants", "2. Missatge", "3. Sorteig"]
         for rid in (ARLET, BIEL, CLARA, DANI):
-            click(at, f"delete_kids_{rid}")
+            delete(at, rid)
         assert row_ids(at) == [ONA, PAU]
-        assert not any("Tot correcte" in s.value for s in at.success)
+        assert not any("el sorteig és possible" in s.value for s in at.success)
         assert any("mínim 3" in e.value for e in at.error)
         assert any("passos 1 i 2" in w.value for w in at.warning)
 
     def test_untick_playing(self):
         at = demo_app()
         at.checkbox(key=field(at, ARLET, "playing")).uncheck().run()
-        assert any("hi juguen 4 persones" in s.value and "No hi juguen: Arlet, Pau" in s.value for s in at.success)
+        assert any("4 participants i" in s.value for s in at.success)
 
     def test_pick_list_offers_everyone_else(self):
         at = demo_app()
@@ -298,10 +304,20 @@ class TestWebsite:
 
     def test_delete_removes_from_everyones_exclusions(self):
         at = demo_app()
-        click(at, f"delete_kids_{BIEL}")
+        delete(at, BIEL)
         assert BIEL not in row_ids(at)
         assert at.multiselect(key=field(at, ARLET, "exclude")).value == []
-        assert not at.error and any("Tot correcte" in s.value for s in at.success)
+        assert not at.error and any("el sorteig és possible" in s.value for s in at.success)
+
+    def test_delete_asks_first(self):
+        at = click(demo_app(), f"delete_kids_{BIEL}")
+        assert BIEL in row_ids(at)  # not yet: the pop-up asks
+        assert at.button(key="confirm_delete").label == "Eliminar"
+        click(at, "cancel_delete")
+        assert BIEL in row_ids(at)
+        assert not any(b.key == "confirm_delete" for b in at.button)  # the pop-up is gone
+        delete(at, BIEL)
+        assert BIEL not in row_ids(at)
 
     def test_add_person(self):
         at = demo_app()
@@ -314,7 +330,7 @@ class TestWebsite:
         at.text_input(key=field(at, new, "email")).input("familia.riera@example.com").run()
         at.date_input(key=field(at, new, "birth")).set_value(date(2020, 5, 4)).run()
         assert not at.error
-        assert any("hi juguen 6 persones" in s.value for s in at.success)
+        assert any("6 participants i" in s.value for s in at.success)
 
     def test_cards_start_closed_and_open_on_click(self):
         """On phones a card shows only Juga and the name until it is opened; new people start open."""
@@ -369,7 +385,7 @@ class TestWebsite:
         at = demo_app()
         at.radio[0].set_value("adults").run()
         assert not at.exception
-        assert any("5 persones" in s.value for s in at.success)
+        assert any("5 participants" in s.value for s in at.success)
         assert not at.date_input  # adults have no birthdate
 
     def test_message_survives_switching_groups(self):
@@ -402,7 +418,7 @@ class TestWebsite:
         assert not any("Desa" in b.label for b in at.button)  # no way to save
         at.text_input(key=field(at, BIEL, "name")).input("Bielet").run()
         at.text_area[0].set_value("Hola {name}, regala a {partner}").run()
-        click(at, f"delete_kids_{CLARA}")
+        delete(at, CLARA)
         assert not default_button(at).disabled
         default_button(at).click().run()
         assert not at.exception
@@ -454,7 +470,7 @@ class TestWebsite:
         assert at.button(key="undo").disabled  # nothing to undo yet
         everyone = row_ids(at)
         for rid in everyone:
-            click(at, f"delete_kids_{rid}")
+            delete(at, rid)
         assert row_ids(at) == []
         assert any("mínim 3" in e.value for e in at.error)
 
@@ -462,7 +478,7 @@ class TestWebsite:
             click(at, "undo")
         assert row_ids(at) == everyone
         assert at.multiselect(key=field(at, ARLET, "exclude")).value == [BIEL]  # exclusions restored too
-        assert any("Tot correcte" in s.value for s in at.success)
+        assert any("el sorteig és possible" in s.value for s in at.success)
         assert at.button(key="undo").disabled
 
         click(at, "redo")
@@ -524,7 +540,7 @@ class TestWebsite:
             button = next(b for b in at.button if b.label == "Enviar correu de prova")
             button.click().run()
             assert sent.call_count == 1 and sent.call_args.kwargs["messages"][0]["to"] == "sender@example.com"
-            assert any("Funciona correctament." in h.proto.body for h in at.get("html"))
+            assert any("✅ Funciona bé" in h.proto.body for h in at.get("html"))
             assert next(b for b in at.button if b.label == "Enviar correu de prova").disabled
             at.run()
             assert sent.call_count == 1  # no second test email

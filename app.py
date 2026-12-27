@@ -49,9 +49,14 @@ PAGE_STYLE = """<style>
   .st-key-roster_head {display: none;}
   [class*="st-key-roster_row_"] {border: 1px solid #e6d9c7; border-radius: 10px; padding: 0.5rem 0.75rem;
                                  position: relative;}
-  /* "Juga" stays top-left; the delete button sits in the top-right corner, on the same line. */
+  /* Open card, top line: "Juga", the delete button right after it, and the arrow that closes the
+     card in the top-right corner (far from delete). That column lies over the top line, so it lets
+     clicks through to the tick box except on its buttons. */
   [class*="st-key-roster_row_"] [data-testid="stColumn"]:has([class*="st-key-delete_"]) {
-    position: absolute; top: 0.25rem; right: 0.5rem; width: auto !important; min-width: 0 !important;}
+    position: absolute; top: 0.25rem; left: 0.75rem; right: 0.5rem; width: auto !important;
+    min-width: 0 !important; pointer-events: none;}
+  [class*="st-key-roster_row_"] [data-testid="stColumn"]:has([class*="st-key-delete_"]) button {pointer-events: auto;}
+  [class*="st-key-roster_row_"] [class*="st-key-delete_"] {order: -1; margin-left: 5.5rem; margin-right: auto;}
   /* Kids: name and birth date side by side, half each. */
   [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) {flex-wrap: wrap;}
   [class*="st-key-roster_row_"] [data-testid="stHorizontalBlock"]:has([class*="_birth"]) > [data-testid="stColumn"]:has([class*="_name"]),
@@ -75,6 +80,14 @@ PAGE_STYLE = """<style>
     flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; order: 0;}
   [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="_name"]) {
     flex: 1 1 auto !important; width: auto !important; min-width: 0 !important; order: 1;}
+  /* The name reads as plain text, not as a box to fill in. It can still be edited by tapping it,
+     and then a faint outline shows. */
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [class*="_name"] div:has(> input) {
+    background: transparent !important; border-color: transparent !important;}
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [class*="_name"] div:has(> input:focus) {
+    border-color: #e6d9c7 !important;}
+  [class*="st-key-roster_row_"]:not([class*="_open"]) [class*="_name"] input {
+    padding-left: 0.25rem; font-size: 1.05rem; font-weight: 500;}
   [class*="st-key-roster_row_"]:not([class*="_open"]) [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has([class*="st-key-delete_"]) {
     position: static; flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; order: 2;}
 }
@@ -82,9 +95,14 @@ PAGE_STYLE = """<style>
 [data-testid="stMultiSelectTagsContainer"] {flex-wrap: wrap; overflow: visible; height: auto; max-height: none;}
 [data-testid="stMultiSelect"] div:has([data-testid="stMultiSelectTagsContainer"]) {height: auto !important; max-height: none !important;}
 .st-key-roster_head p {overflow-wrap: normal; word-break: normal; hyphens: none;}
+/* Test email: the result stays on the button's line; a long error wraps inside its own space. */
+.st-key-mail_test_row {flex-wrap: nowrap;}
+.st-key-mail_test_row > * {min-width: 0; flex-shrink: 1;}
+.st-key-mail_test_row > :first-child {flex-shrink: 0;}
 /* Undo/redo: no shortcut badge on the button (it is in the tooltip), smaller grey text. */
 .st-key-table_undo kbd {display: none;}
-.st-key-table_undo {margin-top: -0.5rem;}
+.st-key-table_actions {flex-wrap: nowrap;}
+.st-key-table_actions button {white-space: nowrap;}
 .st-key-table_undo button {color: #8a7b6c; font-size: 0.85rem;}
 /* No "Press Enter to apply" hints: leaving a box applies it too. Kept only in the login form,
    where Enter really is how you log in. */
@@ -254,6 +272,21 @@ def delete_person(key, row_id):
     begin_change(key)
     st.session_state[f"rows_{key}"] = roster.delete_row(st.session_state[f"rows_{key}"], row_id)
     refresh_fields(key)  # other people's pick-lists lose the deleted person
+
+
+def ask_delete(key, row_id):
+    st.session_state["pending_delete"] = (key, row_id)
+
+
+@st.dialog("Estàs segur?")
+def confirm_delete(key, row_id, name):
+    st.write(f"S'esborrarà {name or 'aquesta persona'} de la llista.")
+    with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
+        if st.button("Ignorar", key="cancel_delete"):
+            st.rerun()
+        if st.button("Eliminar", key="confirm_delete", type="primary"):
+            delete_person(key, row_id)
+            st.rerun()
 
 
 def undo(key, redo=False):
@@ -429,20 +462,25 @@ for r in rows:
                                on_click=toggle_row, args=(key, rid))
                 buttons.button("Esborra", icon=":material/delete:", key=f"delete_{key}_{rid}", type="tertiary",
                             help=f"Esborra {names[rid] or 'aquesta persona'}",
-                            on_click=delete_person, args=(key, rid))
+                            on_click=ask_delete, args=(key, rid))
 sync_rows(key)
+# Deleting asks first. The question is shown once; closing it any other way also keeps the person.
+pending = st.session_state.pop("pending_delete", None)
+if pending and pending[0] == key and pending[1] in names:
+    confirm_delete(key, pending[1], names[pending[1]])
 
 # Undo/redo: every change to the list is remembered for this visit.
 history = st.session_state[f"history_{key}"]
 state = roster.snapshot(rows)
 history.record(state)
 
-add_col, undo_col = st.columns(2, vertical_alignment="center")
-with add_col:
+# One line, also on phones: add a person on the left, undo/redo on the right.
+with st.container(key="table_actions", horizontal=True, vertical_alignment="center", gap="small"):
     st.button("Afegeix una persona", icon=":material/person_add:", type="tertiary", key=f"add_{key}",
               on_click=add_person, args=(key,))
-# Small, discreet buttons; the keyboard shortcuts are the main way to use them.
-with undo_col, st.container(key="table_undo", horizontal=True, horizontal_alignment="right", gap="small"):
+    # Small, discreet buttons; the keyboard shortcuts are the main way to use them.
+    undo_box = st.container(key="table_undo", horizontal=True, horizontal_alignment="right", gap="small")
+with undo_box:
     st.button("Desfés", icon=":material/undo:", type="tertiary", size="small", shortcut="Ctrl+Z", key="undo",
               disabled=not history.can_undo, help="Desfà l'últim canvi (Ctrl+Z)",
               on_click=undo, args=(key,))
@@ -451,18 +489,17 @@ with undo_col, st.container(key="table_undo", horizontal=True, horizontal_alignm
               on_click=undo, args=(key,), kwargs={"redo": True})
 
 people, row_errors = roster.rows_to_people(rows, group["kids"])
+# Short status lines, so each fits on one line of a phone.
 for err in row_errors:
-    st.error(err)
+    st.error(f"❌ {err}")
 
 # Live status of the table: is a draw possible with who is playing?
 playing = utils.active_participants(people) if not row_errors else []
 problems = utils.find_problems(playing) if not row_errors else []
 for problem in problems:
-    st.error(describe_problem_ca(problem))
+    st.error(f"❌ {describe_problem_ca(problem)}")
 if not row_errors and not problems:
-    absent = [p.name for p in people if not p.active]
-    st.success(f"Tot correcte: hi juguen {len(playing)} persones i el sorteig és possible."
-               + (f" No hi juguen: {', '.join(absent)}." if absent else ""))
+    st.success(f"✅ {len(playing)} participants i el sorteig és possible")
 
 # ---- 2. message
 st.header("2. Missatge")
@@ -501,7 +538,8 @@ elif not DEMO:
     with st.expander("✉️ Comprova que el correu funciona"):
         # One test per visit is enough: after a success the button stays off (no pile of test emails).
         test_result = st.session_state.get("mail_test")  # None, "ok" or "error"
-        with st.container(horizontal=True, vertical_alignment="center", gap="medium"):
+        # The result goes beside the button, even on phones (no wrapping onto a line of its own).
+        with st.container(key="mail_test_row", horizontal=True, vertical_alignment="center", gap="medium"):
             if st.button("Enviar correu de prova", disabled=bool(tpl_error) or test_result == "ok"):
                 body = template.format(**{"name": "Prova", "partner": "(NOM SECRET)",
                                           **({"age": "7 anys"} if group["kids"] else {})})
@@ -514,9 +552,9 @@ elif not DEMO:
                 st.rerun()
             # Plain HTML text, so the address is not turned into a blue link.
             if test_result == "ok":
-                st.html('<span style="color:#2e7d32">Funciona correctament.</span>', width="content")
+                st.html('<span style="color:#2e7d32">✅ Funciona bé</span>', width="content")
             elif test_result == "error":
-                st.html(f'<span style="color:#b3261e">Error: revisa la configuració de '
+                st.html(f'<span style="color:#b3261e; overflow-wrap:anywhere">Error: revisa la configuració de '
                         f'{html.escape(mail["sender_addr"])}</span>', width="content")
 
 if not history_ready:
@@ -577,7 +615,11 @@ if outbox is None:
                 "{display: none !important;}"
                 "@media (max-width: 639.98px) {[class*='st-key-dry_run_diagram_wide'] {display: none;}}"
                 "@media (min-width: 640px) {[class*='st-key-dry_run_diagram_narrow'] {display: none;}}"
-                "</style>")
+                # The names at the size the drawing was laid out for (see utils.pairing_font_size).
+                + "".join(f"[class*='st-key-dry_run_diagram_{layout}'] svg text {{font-family: Helvetica, Arial, "
+                          f"sans-serif !important; font-size: {utils.pairing_font_size(layout == 'narrow')}px "
+                          "!important;}" for layout in ("wide", "narrow"))
+                + "</style>")
         pairs = {m["name"]: m["partner"] for m in dry["outbox"]}
         for layout in ("wide", "narrow"):
             with st.container(key=f"dry_run_diagram_{layout}_{key}"):
