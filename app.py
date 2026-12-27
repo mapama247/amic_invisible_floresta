@@ -106,9 +106,9 @@ PAGE_STYLE = """<style>
 .st-key-table_actions {flex-wrap: nowrap;}
 .st-key-table_actions button {white-space: nowrap;}
 .st-key-table_undo button {color: #8a7b6c; font-size: 0.85rem;}
-/* No "Press Enter to apply" hints: leaving a box applies it too. Kept only in the login form,
-   where Enter really is how you log in. */
-[data-testid="InputInstructions"]:not([data-testid="stForm"] *) {display: none;}
+/* No "Press Enter to apply/submit" hints anywhere: leaving a box applies it too, and the login
+   form has its own "Entra" button. */
+[data-testid="InputInstructions"] {display: none;}
 </style>"""
 REQUIRED_PLACEHOLDERS = ("name", "partner")
 # Login: at most this many wrong passwords in any rolling window, counted for all visitors together.
@@ -209,15 +209,15 @@ def login_gate():
     with st.form("login"):
         # "current-password": a login, not a sign-up, so browsers offer to fill/save it, not invent a new one.
         password = st.text_input("Contrasenya", type="password", autocomplete="current-password")
-        # Under the box rather than inside it: a placeholder cannot wrap and gets cut off on phones.
-        if st.session_state.get("show_password_hint"):
-            st.caption("Els 4 primers gossos de La Floresta, per ordre de defunció, tot junt i en minúscules.")
         submitted = st.form_submit_button("Entra")
-    # The hint only on request, from a discreet button. Outside the form: a button inside it would
-    # submit the form, and count as a failed login.
-    if not st.session_state.get("show_password_hint"):
-        st.button("No la recordo", icon=":material/help:", type="tertiary", size="small", key="password_hint",
-                  on_click=lambda: st.session_state.update(show_password_hint=True))
+    # The hint only on request, from a discreet button under the form (pressing it again hides the
+    # hint). Outside the form: a button inside it would submit the form, and count as a failed login.
+    # As text rather than a placeholder in the box: a placeholder cannot wrap and gets cut off on phones.
+    st.button("No la recordo", icon=":material/help:", type="tertiary", size="small", key="password_hint",
+              on_click=lambda: st.session_state.update(
+                  show_password_hint=not st.session_state.get("show_password_hint")))
+    if st.session_state.get("show_password_hint"):
+        st.caption("Els 4 primers gossos de La Floresta, per ordre de defunció, tot junt i en minúscules.")
     if submitted:
         if hmac.compare_digest(password.encode(), expected.encode()):
             st.session_state.authenticated = True
