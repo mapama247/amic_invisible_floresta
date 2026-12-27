@@ -540,7 +540,7 @@ class TestWebsite:
             button = next(b for b in at.button if b.label == "Enviar correu de prova")
             button.click().run()
             assert sent.call_count == 1 and sent.call_args.kwargs["messages"][0]["to"] == "sender@example.com"
-            assert any("✅ Funciona bé" in h.proto.body for h in at.get("html"))
+            assert any("✅ Funciona" in h.proto.body for h in at.get("html"))
             assert next(b for b in at.button if b.label == "Enviar correu de prova").disabled
             at.run()
             assert sent.call_count == 1  # no second test email

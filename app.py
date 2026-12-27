@@ -505,7 +505,7 @@ if not row_errors and not problems:
 st.header("2. Missatge")
 placeholders = "`{name}` (qui rep el correu), `{partner}` (a qui ha de regalar)" + (
     ", `{age}` (edat de qui rep el regal)" if group["kids"] else "")
-st.caption(f"Revisa el lloc, la data i el pressupost. Marques disponibles: {placeholders}.")
+st.caption(f"Marques disponibles: {placeholders}.")
 # Streamlit forgets a box's text while the box is not on screen (e.g. while the other group is shown),
 # so keep our own copy and put it back.
 if f"template_{key}" not in st.session_state:
@@ -552,7 +552,7 @@ elif not DEMO:
                 st.rerun()
             # Plain HTML text, so the address is not turned into a blue link.
             if test_result == "ok":
-                st.html('<span style="color:#2e7d32">✅ Funciona bé</span>', width="content")
+                st.html('<span style="color:#2e7d32">✅ Funciona</span>', width="content")
             elif test_result == "error":
                 st.html(f'<span style="color:#b3261e; overflow-wrap:anywhere">Error: revisa la configuració de '
                         f'{html.escape(mail["sender_addr"])}</span>', width="content")
